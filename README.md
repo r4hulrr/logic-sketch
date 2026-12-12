@@ -1,0 +1,60 @@
+# Logic Sketch
+
+A fast, native Rust Excalidraw-compatible drawing workspace for Windows and Linux — built with `eframe` (`egui` + OpenGL) for instant startup, Excalidraw's dark-mode aesthetic (`#121212` canvas, `#232329` floating islands, bundled Excalifont handwriting, deterministic hand-drawn strokes), multi-tab editing, and a collapsible **Projects** sidebar.
+
+## Install (Prebuilt Releases)
+
+Download the latest release from the GitHub **Releases** page:
+
+- **Windows 10/11 (x64):** Download `Logic-Sketch-Windows-x64.exe` (or `Logic Sketch.exe`) and run it directly — no installer or runtime needed.
+- **Ubuntu / Debian (x86-64):**
+  ```sh
+  sudo apt install ./logic-sketch_0.3.0_amd64.deb
+  logic-sketch
+  ```
+
+## Features
+
+- **Exact Excalidraw Dark & Light Theme:** Pure `#121212` dark canvas, `#232329` floating toolbars & inspector islands, `#403e6a` / `#a8a5ff` accents, and Excalidraw's `invert(93%) hue-rotate(180deg)` dark-mode color filter.
+- **Bundled Excalifont Handwriting:** Official open-source `Excalifont-Regular.ttf` (SIL OFL-1.1) embedded in the binary for live canvas text and PNG/SVG exports.
+- **Core Excalidraw Tools:** Selection (`V`/`1`), Hand (`H`/Space), Rectangle (`R`/`2`), Diamond (`D`/`3`), Ellipse (`O`/`4`), Arrow (`A`/`5`), Line (`L`/`6`), Freedraw (`P`/`7`), Text (`T`/`8`), Image (`9`), Eraser (`E`/`0`), Frame (`F`), Laser Pointer (`K`), and Lock Tool (`Q`).
+- **Inline On-Canvas Text & Bound Shape Labels:** Double-click any shape or arrow (or press `Enter`) to type centered inside it; double-click empty canvas to place standalone text.
+- **Smart Arrow Binding & Bending:** Live target highlight halo, auto-updating perimeter anchors, draggable endpoints & bend midpoint, straight/curved/elbow routing, and 5 arrowhead styles.
+- **Multi-Tab Editing + Collapsible Projects Sidebar:** Independent scene, viewport, selection, and undo/redo history per tab (`Ctrl+N`, `Ctrl+W`, `Ctrl+Tab`), plus a collapsible folder sidebar (`Ctrl+B`) that persists workspace state across restarts.
+- **Excalidraw v2 Compatible:** Lossless `.excalidraw` open/save (atomic writes + external edit detection), `.excalidrawlib` symbol library with live previews, and 1x/2x/3x PNG & SVG export.
+
+## Build from Source
+
+Requires Rust 1.92+. On Ubuntu/Debian, install GTK/OpenGL dev headers first:
+
+```sh
+sudo apt install build-essential pkg-config libgtk-3-dev libxkbcommon-dev libgl1-mesa-dev
+```
+
+Then build and test on Windows or Linux:
+
+```sh
+cargo test --locked --release
+cargo build --locked --release
+```
+
+To build the Ubuntu `.deb` package:
+
+```sh
+sh packaging/deb.sh target/release/logic-sketch dist/logic-sketch_0.3.0_amd64.deb
+```
+
+## Cutting a New GitHub Release
+
+Pushing a version tag automatically runs tests, builds Windows & Linux installers in GitHub Actions, and publishes a GitHub Release:
+
+```sh
+git tag v0.3.0
+git push origin v0.3.0
+```
+
+## License & Attribution
+
+- Code: [MIT License](LICENSE)
+- Bundled font & third-party crates: See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and [assets/OFL.txt](assets/OFL.txt).
+- *Logic Sketch is an independent native Rust app compatible with the Excalidraw file format and is not affiliated with Excalidraw.*
