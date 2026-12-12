@@ -4,6 +4,7 @@ mod editor;
 mod export;
 mod icons;
 mod library;
+mod library_packs;
 mod lines;
 mod paint;
 mod projects;
@@ -888,12 +889,14 @@ impl App {
                     let p = xy(&e) + offset;
                     e["x"] = json!(p.x);
                     e["y"] = json!(p.y);
+                    e["seed"] = json!(random_seed());
                     let i = t.elems().len();
                     if !is_bound {
                         t.sel.push(i);
                     }
                     t.elems_mut().push(e);
                 }
+                self.editor.tool = "select";
             }
             _ => {}
         }

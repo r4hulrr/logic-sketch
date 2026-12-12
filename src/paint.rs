@@ -71,6 +71,26 @@ fn seg_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     (a + d * ((p - a).dot(d) / d.length_sq().max(0.0001)).clamp(0.0, 1.0)).distance(p)
 }
 
+pub fn is_closed_polyline(pts: &[Pos2]) -> bool {
+    pts.len() >= 4 && pts.first().unwrap().distance(*pts.last().unwrap()) < 1.5
+}
+
+fn point_in_polygon(p: Pos2, pts: &[Pos2]) -> bool {
+    let mut inside = false;
+    let mut j = pts.len() - 1;
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[j];
+        if ((a.y > p.y) != (b.y > p.y))
+            && (p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y + 1e-6) + a.x)
+        {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
 pub fn hit(e: &Value, p: Pos2, tol: f32) -> bool {
     if !visible(e) || e["locked"] == true {
         return false;
@@ -79,6 +99,9 @@ pub fn hit(e: &Value, p: Pos2, tol: f32) -> bool {
         let pts = outline(e);
         if pts.len() == 1 {
             return pts[0].distance(p) <= tol + 4.0;
+        }
+        if kind(e) == "line" && is_closed_polyline(&pts) && point_in_polygon(p, &pts) {
+            return true;
         }
         return pts
             .windows(2)
@@ -235,7 +258,8 @@ pub fn draw(
         _ => {}
     }
 
-    let closed = !matches!(kind(e), "arrow" | "line" | "freedraw");
+    let closed = !matches!(kind(e), "arrow" | "line" | "freedraw")
+        || (kind(e) == "line" && is_closed_polyline(&pts));
     let seed = e["seed"].as_u64().unwrap_or(1);
 
     // 1. Fill interior of closed shapes.

@@ -21,6 +21,7 @@ Download the latest release from the GitHub **Releases** page:
 - **Inline On-Canvas Text & Bound Shape Labels:** Double-click any shape or arrow (or press `Enter`) to type centered inside it; double-click empty canvas to place standalone text.
 - **Smart Arrow Binding & Bending:** Live target highlight halo, auto-updating perimeter anchors, draggable endpoints & bend midpoint, straight/curved/elbow routing, and 5 arrowhead styles.
 - **Multi-Tab Editing + Collapsible Projects Sidebar:** Independent scene, viewport, selection, and undo/redo history per tab (`Ctrl+N`, `Ctrl+W`, `Ctrl+Tab`), plus a collapsible folder sidebar (`Ctrl+B`) that persists workspace state across restarts.
+- **Built-in Component Packs ("Crates"):** Open **Library → Component Packs → Digital Logic** for 25 ready-to-drop, Excalidraw-styled schematic components (AND, NAND, OR, NOR, XOR, XNOR, NOT, Buffer, Tri-State Buffer, 2:1 / 4:1 / 8:1 MUX, 1:2 / 1:4 DEMUX, 2:4 Decoder, DFF, DFF+EN/RST, N-Bit Register, FIFO, RAM/BRAM, Adder, Multiplier, Comparator, ALU, and Clock Source), complete with live search and instant click-to-insert.
 - **Excalidraw v2 Compatible:** Lossless `.excalidraw` open/save (atomic writes + external edit detection), `.excalidrawlib` symbol library with live previews, and 1x/2x/3x PNG & SVG export.
 
 ## Build from Source

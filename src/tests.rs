@@ -93,3 +93,35 @@ fn rough_strokes_are_deterministic_and_double_pass() {
     let clean = lines::rough_strokes(&pts, true, 0.0, 1.0, 42);
     assert_eq!(clean.len(), 1);
 }
+
+#[test]
+fn digital_logic_pack_components_are_valid_and_exportable() {
+    let packs = library_packs::builtin_packs();
+    let dl = packs.iter().find(|p| p.id == "digital-logic").unwrap();
+    assert!(dl.total_items() >= 20);
+    let mut t = Tab::new(1);
+    for cat in &dl.categories {
+        for item in &cat.items {
+            assert!(!item.elements.is_empty(), "empty component {}", item.name);
+            let group = item.elements[0]["groupIds"][0].as_str().unwrap();
+            for e in &item.elements {
+                assert_eq!(e["groupIds"][0].as_str(), Some(group));
+                assert!(box_of(e).is_finite());
+            }
+        }
+    }
+    // Insert AND gate + 2:1 MUX and verify PNG export succeeds.
+    for e in &dl.categories[0].items[0].elements {
+        t.elems_mut().push(e.clone());
+    }
+    for e in &dl.categories[1].items[0].elements {
+        let mut shifted = e.clone();
+        shifted["x"] = json!(num(&shifted, "x", 0.0) + 180.0);
+        t.elems_mut().push(shifted);
+    }
+    let d = tempfile::tempdir().unwrap();
+    let png = d.path().join("logic_pack.png");
+    export::write(&t, &png, true, export::ExportOptions::default()).unwrap();
+    let img = image::open(png).unwrap();
+    assert!(img.width() > 200 && img.height() > 100);
+}

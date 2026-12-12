@@ -4,11 +4,16 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub fn bindable(e: &Value) -> bool {
-    visible(e)
-        && matches!(
-            kind(e),
-            "rectangle" | "diamond" | "ellipse" | "image" | "text"
-        )
+    if !visible(e) {
+        return false;
+    }
+    if matches!(
+        kind(e),
+        "rectangle" | "diamond" | "ellipse" | "image" | "text"
+    ) {
+        return true;
+    }
+    kind(e) == "line" && crate::paint::is_closed_polyline(&points(e))
 }
 
 pub fn find_bind_target(t: &Tab, pos: Pos2, ignore: Option<usize>) -> Option<usize> {

@@ -894,6 +894,11 @@ impl Editor {
                             set_points(e, &pts);
                         } else {
                             set_box(e, nb);
+                            if kind(e) == "text" {
+                                e["fontSize"] = json!(
+                                    (num(orig, "fontSize", 20.0) * sy).clamp(6.0, 96.0)
+                                );
+                            }
                         }
                         changed.push(*idx);
                     }

@@ -172,7 +172,8 @@ pub fn svg(t: &Tab, opts: ExportOptions) -> Result<String, String> {
             }
             _ => {
                 let pts = paint::outline(e);
-                let closed = !matches!(kind(e), "arrow" | "line" | "freedraw");
+                let closed = !matches!(kind(e), "arrow" | "line" | "freedraw")
+                    || (kind(e) == "line" && paint::is_closed_polyline(&pts));
                 let seed = e["seed"].as_u64().unwrap_or(1);
 
                 if closed && pts.len() > 2 && fill != "none" {
