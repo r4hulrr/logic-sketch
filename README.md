@@ -9,7 +9,7 @@ Download the latest release from the GitHub **Releases** page:
 - **Windows 10/11 (x64):** Download `Logic-Sketch-Windows-x64.exe` (or `Logic Sketch.exe`) and run it directly — no installer or runtime needed.
 - **Ubuntu / Debian (x86-64):**
   ```sh
-  sudo apt install ./logic-sketch_0.3.0_amd64.deb
+  sudo apt install ./logic-sketch_0.4.0_amd64.deb
   logic-sketch
   ```
 
@@ -42,7 +42,7 @@ cargo build --locked --release
 To build the Ubuntu `.deb` package:
 
 ```sh
-sh packaging/deb.sh target/release/logic-sketch dist/logic-sketch_0.3.0_amd64.deb
+sh packaging/deb.sh target/release/logic-sketch dist/logic-sketch_0.4.0_amd64.deb
 ```
 
 ## Cutting a New GitHub Release
@@ -50,8 +50,8 @@ sh packaging/deb.sh target/release/logic-sketch dist/logic-sketch_0.3.0_amd64.de
 Pushing a version tag automatically runs tests, builds Windows & Linux installers in GitHub Actions, and publishes a GitHub Release:
 
 ```sh
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 ## License & Attribution

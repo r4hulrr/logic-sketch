@@ -8,7 +8,7 @@ mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applications" "$stag
 install -m 755 "$binary" "$stage/usr/bin/logic-sketch"
 cat > "$stage/DEBIAN/control" <<'CONTROL'
 Package: logic-sketch
-Version: 0.3.0
+Version: 0.4.0
 Architecture: amd64
 Maintainer: Logic Sketch local build <local@localhost>
 Depends: libc6 (>= 2.39), libgtk-3-0t64, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libwayland-client0

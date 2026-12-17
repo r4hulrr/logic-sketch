@@ -133,38 +133,51 @@ impl Default for Editor {
 
 impl Editor {
     pub fn sync_from_element(&mut self, e: &Value) {
-        if let Some(s) = e["strokeColor"].as_str() {
-            self.color = s.into();
+        let k = kind(e);
+        if !matches!(k, "image" | "frame") {
+            if let Some(s) = e["strokeColor"].as_str() {
+                self.color = s.into();
+            }
         }
-        if let Some(s) = e["backgroundColor"].as_str() {
-            self.fill = s.into();
+        if is_container_shape(e) {
+            if let Some(s) = e["backgroundColor"].as_str() {
+                self.fill = s.into();
+            }
+            self.fill_style = match e["fillStyle"].as_str() {
+                Some("solid") => "solid",
+                Some("cross-hatch") => "cross-hatch",
+                _ => "hachure",
+            };
         }
-        self.fill_style = match e["fillStyle"].as_str() {
-            Some("solid") => "solid",
-            Some("cross-hatch") => "cross-hatch",
-            _ => "hachure",
-        };
-        self.width = num(e, "strokeWidth", 2.0);
-        self.stroke_style = match e["strokeStyle"].as_str() {
-            Some("dashed") => "dashed",
-            Some("dotted") => "dotted",
-            _ => "solid",
-        };
-        self.roughness = (num(e, "roughness", 1.0).round() as u8).min(2);
-        self.rounded = is_rounded(e);
+        if !matches!(k, "text" | "image" | "frame") {
+            self.width = num(e, "strokeWidth", 2.0);
+            self.stroke_style = match e["strokeStyle"].as_str() {
+                Some("dashed") => "dashed",
+                Some("dotted") => "dotted",
+                _ => "solid",
+            };
+            self.roughness = (num(e, "roughness", 1.0).round() as u8).min(2);
+        }
+        // Only sync corner roundness from shapes that actually use Excalidraw's Edges setting
+        // so selecting text, frames, images, or logic-gate polylines never turns rectangles sharp!
+        if matches!(k, "rectangle" | "diamond") {
+            self.rounded = is_rounded(e);
+        }
         self.opacity = num(e, "opacity", 100.0);
-        if let Some(ff) = e["fontFamily"].as_i64() {
-            self.font_family = ff;
+        if k == "text" {
+            if let Some(ff) = e["fontFamily"].as_i64() {
+                self.font_family = ff;
+            }
+            if e["fontSize"].is_number() {
+                self.font_size = num(e, "fontSize", 20.0);
+            }
+            self.text_align = match e["textAlign"].as_str() {
+                Some("center") => "center",
+                Some("right") => "right",
+                _ => "left",
+            };
         }
-        if e["fontSize"].is_number() {
-            self.font_size = num(e, "fontSize", 20.0);
-        }
-        self.text_align = match e["textAlign"].as_str() {
-            Some("center") => "center",
-            Some("right") => "right",
-            _ => "left",
-        };
-        if kind(e) == "arrow" {
+        if k == "arrow" {
             self.start_arrowhead = match e["startArrowhead"].as_str() {
                 Some("arrow") => Some("arrow"),
                 Some("triangle") => Some("triangle"),
@@ -352,11 +365,9 @@ impl Editor {
                         }
                     }
 
-                    // 2. Check 8 resize + 1 rotate handles on single element.
-                    if let Some(h_idx) = handles(&t.elems()[i], r, t)
-                        .iter()
-                        .position(|p| p.distance(pos) < 8.0)
-                    {
+                    // 2. Check rotate handle, 4 corners, and full 4 edges on single element.
+                    let h = handles(&t.elems()[i], r, t);
+                    if let Some(h_idx) = hit_box_handle(&h, pos, true) {
                         t.checkpoint();
                         self.gesture = if h_idx == 8 {
                             Gesture::Rotate { index: i }
@@ -371,10 +382,10 @@ impl Editor {
                     }
                 }
             } else if t.sel.len() > 1 {
-                // Multi-selection corner resize handles.
+                // Multi-selection corner & full edge resize handles.
                 if let Some(mb) = self.selection_bounds(t) {
                     let mh = handles_for_rect(mb, 0.0, r, t);
-                    if let Some(h_idx) = mh[..4].iter().position(|p| p.distance(pos) < 8.0) {
+                    if let Some(h_idx) = hit_box_handle(&mh, pos, false) {
                         t.checkpoint();
                         let originals = t
                             .sel
@@ -533,23 +544,30 @@ impl Editor {
 
         let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r.center());
         let hover = response.hovered() && interactive;
-        let wheel = ui.input(|i| i.smooth_scroll_delta);
+        let scroll = ui.input(|i| i.smooth_scroll_delta);
+        let zoom_delta = ui.input(|i| i.zoom_delta());
         let ctrl = ui.input(|i| i.modifiers.command);
         let shift = ui.input(|i| i.modifiers.shift);
         let alt = ui.input(|i| i.modifiers.alt);
+        let dt = ui.input(|i| i.stable_dt);
 
-        // Zoom & Pan via mouse wheel / trackpad (Excalidraw-smooth!).
-        if hover && wheel != Vec2::ZERO {
-            if shift {
-                t.pan.x += wheel.x + wheel.y;
-            } else if ctrl || wheel.x.abs() < 0.01 {
-                let anchor = screen_to_world(pos, r, t);
-                let factor = (wheel.y * 0.0028).exp();
-                t.zoom = (t.zoom * factor).clamp(0.1, 16.0);
-                t.pan = pos - r.min - anchor.to_vec2() * t.zoom;
-            } else {
-                t.pan += wheel;
-            }
+        // Smooth camera glide for discrete zoom/fit actions.
+        if t.animate_camera(dt) {
+            ui.ctx().request_repaint();
+        }
+
+        // Buttery-smooth Trackpad Pinch-to-Zoom & Ctrl+Scroll (via egui's zoom_delta()).
+        if hover && (zoom_delta - 1.0).abs() > 1e-4 {
+            t.cancel_camera_anim();
+            let anchor = screen_to_world(pos, r, t);
+            t.zoom = (t.zoom * zoom_delta).clamp(0.08, 20.0);
+            t.pan = pos - r.min - anchor.to_vec2() * t.zoom;
+        }
+
+        // Pure 1:1 Trackpad Two-Finger 2D Pan & Mouse Wheel Scroll Pan.
+        if hover && scroll != Vec2::ZERO && (zoom_delta - 1.0).abs() <= 1e-4 {
+            t.cancel_camera_anim();
+            t.pan += scroll;
         }
 
         let w = screen_to_world(pos, r, t);
@@ -577,6 +595,7 @@ impl Editor {
                     || (i.key_down(Key::Space) && i.pointer.primary_pressed())
             })
         {
+            t.cancel_camera_anim();
             self.gesture = Gesture::Pan;
         } else if hover && ui.input(|i| i.pointer.primary_pressed()) {
             if self.edit.is_some() {
@@ -861,17 +880,30 @@ impl Editor {
                     orig_box,
                     originals,
                 } => {
-                    let fixed = corners(*orig_box)[(*handle + 2) % 4];
-                    let mut d = w - fixed;
-                    let ratio = orig_box.width() / orig_box.height().max(0.01);
-                    if shift {
-                        if d.x.abs() > d.y.abs() * ratio {
-                            d.y = d.x.abs() / ratio * d.y.signum();
-                        } else {
-                            d.x = d.y.abs() * ratio * d.x.signum();
+                    let new_box = if *handle < 4 {
+                        let fixed = corners(*orig_box)[(*handle + 2) % 4];
+                        let mut d = w - fixed;
+                        let ratio = orig_box.width() / orig_box.height().max(0.01);
+                        if shift {
+                            if d.x.abs() > d.y.abs() * ratio {
+                                d.y = d.x.abs() / ratio * d.y.signum();
+                            } else {
+                                d.x = d.y.abs() * ratio * d.x.signum();
+                            }
                         }
-                    }
-                    let new_box = Rect::from_two_pos(fixed, fixed + d);
+                        Rect::from_two_pos(fixed, fixed + d)
+                    } else {
+                        let mut min = orig_box.min;
+                        let mut max = orig_box.max;
+                        match *handle {
+                            4 => min.y = w.y.min(max.y - 4.0),
+                            5 => max.x = w.x.max(min.x + 4.0),
+                            6 => max.y = w.y.max(min.y + 4.0),
+                            7 => min.x = w.x.min(max.x - 4.0),
+                            _ => {}
+                        }
+                        Rect::from_min_max(min, max)
+                    };
                     let sx = (new_box.width() / orig_box.width().max(1.0)).max(0.05);
                     let sy = (new_box.height() / orig_box.height().max(1.0)).max(0.05);
                     let mut changed = vec![];
@@ -1142,41 +1174,76 @@ impl Editor {
             }
         }
 
-        // Inline on-canvas text editor (NO modal popup!).
+        // Inline on-canvas text editor (NO modal popup; preserves full natural line width!).
         if let Some(mut state) = self.edit.take() {
             let elem = &t.elems()[state.index];
             let family = theme::element_font_family(elem["fontFamily"].as_i64().unwrap_or(5));
-            let font_size = (num(elem, "fontSize", 20.0) * t.zoom).clamp(10.0, 96.0);
+            let raw_font_size = num(elem, "fontSize", 20.0);
+            let font_size = (raw_font_size * t.zoom).clamp(10.0, 120.0);
+            let lh = num(elem, "lineHeight", 1.25);
+            let font_id = FontId::new(font_size, family.clone());
             let txt_color = theme::display_color(
                 elem["strokeColor"].as_str().unwrap_or("#1e1e1e"),
                 dark,
             );
-            let (anchor_pos, min_w) = if let Some(ci) = state.container {
+
+            // Measure actual longest line width so wide text boxes NEVER collapse narrow!
+            let mut max_line_w: f32 = 0.0;
+            let mut line_count: usize = 0;
+            for line in state.text.split('\n') {
+                line_count += 1;
+                let g = p.layout_no_wrap(line.to_owned(), font_id.clone(), txt_color);
+                max_line_w = max_line_w.max(g.size().x);
+            }
+            let line_count = line_count.max(1);
+            let existing_screen_w = num(elem, "width", 120.0) * t.zoom;
+
+            let (anchor_pos, edit_w) = if let Some(ci) = state.container {
                 let cb = box_of(&t.elems()[ci]);
                 let sc = world_to_screen(cb.center(), r, t);
-                let w_est = (cb.width() * t.zoom - 16.0).max(80.0);
-                (pos2(sc.x - w_est * 0.5, sc.y - font_size * 0.7), w_est)
+                let w_est = (cb.width() * t.zoom - 16.0)
+                    .max(max_line_w + 36.0)
+                    .max(110.0);
+                let h_est = line_count as f32 * font_size * lh;
+                (pos2(sc.x - w_est * 0.5, sc.y - h_est * 0.5), w_est)
             } else {
                 let sp = world_to_screen(xy(elem), r, t);
-                (sp, 120.0)
+                let avail_w = (r.right() - sp.x - 24.0).max(260.0);
+                let desired = (max_line_w + 56.0)
+                    .max(existing_screen_w + 40.0)
+                    .max(200.0)
+                    .min(avail_w);
+                (sp, desired)
             };
 
             let mut commit = false;
-            Area::new(Id::new("inline-text-editor"))
+            let area_resp = Area::new(Id::new("inline-text-editor"))
                 .order(Order::Foreground)
                 .fixed_pos(anchor_pos)
                 .show(ui.ctx(), |ui| {
-                    let te = TextEdit::multiline(&mut state.text)
-                        .frame(false)
-                        .font(FontId::new(font_size, family))
-                        .text_color(txt_color)
-                        .desired_width(min_w)
-                        .desired_rows(1);
-                    let resp = ui.add(te);
-                    if state.just_opened {
-                        resp.request_focus();
-                        state.just_opened = false;
-                    }
+                    let frame = if state.container.is_none() {
+                        Frame::new()
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::new(1.0, pal.selection.gamma_multiply(0.55)))
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(Margin::symmetric(4, 2))
+                    } else {
+                        Frame::NONE
+                    };
+                    frame.show(ui, |ui| {
+                        ui.set_min_width(edit_w);
+                        let te = TextEdit::multiline(&mut state.text)
+                            .frame(false)
+                            .font(font_id.clone())
+                            .text_color(txt_color)
+                            .desired_width(edit_w)
+                            .desired_rows(line_count.max(1));
+                        let resp = ui.add(te);
+                        if state.just_opened {
+                            resp.request_focus();
+                            state.just_opened = false;
+                        }
+                    });
                     if ui.input(|i| {
                         i.key_pressed(Key::Escape)
                             || (i.modifiers.command && i.key_pressed(Key::Enter))
@@ -1184,10 +1251,16 @@ impl Editor {
                         commit = true;
                     }
                 });
+            let _ = area_resp;
 
-            // Live update metrics so container text stays centered while typing.
+            // Update accurate world-space metrics using exact painted galley width!
+            let cur_zoom = t.zoom.max(0.05);
             if let Some(e) = t.elems_mut().get_mut(state.index) {
                 set_text_metrics(e, &state.text);
+                let measured_world_w = (max_line_w / cur_zoom).max(raw_font_size * 0.6);
+                let measured_world_h = line_count as f32 * raw_font_size * lh;
+                e["width"] = json!(measured_world_w);
+                e["height"] = json!(measured_world_h);
             }
             if let Some(ci) = state.container {
                 bindings::sync_bound_text_position(t, ci, state.index);
@@ -1199,23 +1272,121 @@ impl Editor {
             }
         }
 
-        // Dynamic Excalidraw cursors.
+        // Dynamic Excalidraw cursors (resize arrows on corners/edges, grab on rotate/points, move on shapes).
         if hover {
-            let cur = match self.tool {
-                "hand" => CursorIcon::Grab,
-                "select" => CursorIcon::Default,
-                "text" => CursorIcon::Text,
-                "laser" => CursorIcon::PointingHand,
-                _ => CursorIcon::Crosshair,
-            };
-            ui.ctx()
-                .set_cursor_icon(if matches!(self.gesture, Gesture::Pan) {
+            let cur = match &self.gesture {
+                Gesture::Pan | Gesture::Rotate { .. } | Gesture::DragPoint { .. } => {
                     CursorIcon::Grabbing
-                } else {
-                    cur
-                });
+                }
+                Gesture::Move { .. } => CursorIcon::Move,
+                Gesture::Resize { index, handle, .. } => {
+                    let angle = t
+                        .elems()
+                        .get(*index)
+                        .map(|e| num(e, "angle", 0.0))
+                        .unwrap_or(0.0);
+                    handle_cursor(*handle, angle)
+                }
+                Gesture::MultiResize { handle, .. } => handle_cursor(*handle, 0.0),
+                _ => match self.tool {
+                    "hand" => CursorIcon::Grab,
+                    "text" => CursorIcon::Text,
+                    "laser" => CursorIcon::PointingHand,
+                    "select" => {
+                        let mut icon = CursorIcon::Default;
+                        if self.edit.is_none() {
+                            if t.sel.len() == 1 {
+                                let i = t.sel[0];
+                                if let Some(e) = t.elems().get(i) {
+                                    if visible(e) && e["locked"] != true {
+                                        if matches!(kind(e), "arrow" | "line") {
+                                            let pts = points(e);
+                                            let on_pt = pts.iter().any(|wp| {
+                                                world_to_screen(*wp, r, t).distance(pos) < 8.5
+                                            }) || (pts.len() == 2
+                                                && world_to_screen(pts[0].lerp(pts[1], 0.5), r, t)
+                                                    .distance(pos)
+                                                    < 8.0);
+                                            if on_pt {
+                                                icon = CursorIcon::Grab;
+                                            }
+                                        } else {
+                                            let h = handles(e, r, t);
+                                            if let Some(h_idx) = hit_box_handle(&h, pos, true) {
+                                                icon = handle_cursor(h_idx, num(e, "angle", 0.0));
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if t.sel.len() > 1 {
+                                if let Some(mb) = self.selection_bounds(t) {
+                                    let mh = handles_for_rect(mb, 0.0, r, t);
+                                    if let Some(h_idx) = hit_box_handle(&mh, pos, false) {
+                                        icon = handle_cursor(h_idx, 0.0);
+                                    }
+                                }
+                            }
+                            if icon == CursorIcon::Default
+                                && t.elems()
+                                    .iter()
+                                    .any(|e| e["containerId"].is_null() && hit(e, w, 6.0 / t.zoom))
+                            {
+                                icon = CursorIcon::Move;
+                            }
+                        }
+                        icon
+                    }
+                    _ => CursorIcon::Crosshair,
+                },
+            };
+            ui.ctx().set_cursor_icon(cur);
         }
         r
+    }
+}
+
+fn seg_dist_screen(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let d = b - a;
+    (a + d * ((p - a).dot(d) / d.length_sq().max(0.0001)).clamp(0.0, 1.0)).distance(p)
+}
+
+/// Hit-tests rotation handle (8), 4 corners (0..4), and all 4 full border edges (4..8).
+fn hit_box_handle(h: &[Pos2; 9], pos: Pos2, allow_rotate: bool) -> Option<usize> {
+    if allow_rotate && h[8].distance(pos) < 9.5 {
+        return Some(8);
+    }
+    if let Some(c) = h[..4].iter().position(|p| p.distance(pos) < 9.0) {
+        return Some(c);
+    }
+    // Check full top (4), right (5), bottom (6), left (7) edge segments.
+    let edges = [(4, h[0], h[1]), (5, h[1], h[2]), (6, h[2], h[3]), (7, h[3], h[0])];
+    for (idx, a, b) in edges {
+        if seg_dist_screen(pos, a, b) < 6.5 {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// Returns the rotation-aware resize/rotate cursor icon for handle index 0..=8.
+fn handle_cursor(handle: usize, angle: f32) -> CursorIcon {
+    if handle == 8 {
+        return CursorIcon::Grab;
+    }
+    // Base axis angle in radians (0 = horizontal, pi/4 = NW-SE diagonal, pi/2 = vertical, 3pi/4 = NE-SW).
+    let base = match handle {
+        0 | 2 => std::f32::consts::FRAC_PI_4,       // TL / BR -> NW-SE
+        1 | 3 => 3.0 * std::f32::consts::FRAC_PI_4, // TR / BL -> NE-SW
+        4 | 6 => std::f32::consts::FRAC_PI_2,       // Top / Bottom -> Vertical
+        _ => 0.0,                                   // Left / Right -> Horizontal
+    };
+    let a = (base + angle).rem_euclid(std::f32::consts::PI);
+    let sector = ((a / std::f32::consts::FRAC_PI_4).round() as usize) % 4;
+    match sector {
+        0 => CursorIcon::ResizeHorizontal,
+        1 => CursorIcon::ResizeNwSe,
+        2 => CursorIcon::ResizeVertical,
+        _ => CursorIcon::ResizeNeSw,
     }
 }
 

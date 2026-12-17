@@ -7,149 +7,313 @@ impl App {
         if self.zen_mode {
             return;
         }
+        let strip_bg = if pal.dark {
+            Color32::from_rgb(13, 13, 16)
+        } else {
+            Color32::from_rgb(236, 236, 242)
+        };
+        let active_tab_bg = pal.canvas; // Merges 100% seamlessly into the canvas below!
+        let hover_tab_bg = if pal.dark {
+            Color32::from_rgb(26, 26, 33)
+        } else {
+            Color32::from_rgb(245, 245, 250)
+        };
+
         TopBottomPanel::top("tabs-bar")
-            .exact_height(34.0)
-            .frame(
-                Frame::new()
-                    .fill(pal.tab_bar)
-                    .stroke(Stroke::new(1.0, pal.sidebar_border))
-                    .inner_margin(Margin::symmetric(8, 3)),
-            )
+            .exact_height(38.0)
+            .frame(Frame::new().fill(strip_bg).inner_margin(Margin::ZERO))
             .show(ctx, |ui| {
                 if !enabled {
                     ui.disable();
                 }
-                ui.horizontal_centered(|ui| {
-                    // Collapsible Projects Sidebar toggle button
-                    if icons::small_icon_button(
-                        ui,
-                        "side",
-                        "Toggle Projects sidebar (Ctrl+B)",
-                        self.side,
-                        pal,
-                    )
-                    .clicked()
-                    {
+                let bar = ui.available_rect_before_wrap();
+                let p = ui.painter();
+
+                // Crisp full-width bottom hairline (active tab paints seamlessly over it!)
+                p.line_segment(
+                    [pos2(bar.left(), bar.bottom() - 0.5), pos2(bar.right(), bar.bottom() - 0.5)],
+                    Stroke::new(1.0, pal.sidebar_border),
+                );
+
+                let mut switch = None;
+                let mut close = None;
+                let mut close_others = None;
+                let mut save_tab = None;
+                let mut add = false;
+
+                let mut cursor_x = bar.left() + 8.0;
+
+                // When Projects sidebar is collapsed, show a sleek reopen toggle on the far left
+                if !self.side {
+                    let srect = Rect::from_min_size(pos2(cursor_x, bar.top() + 5.0), vec2(28.0, 28.0));
+                    let sresp = ui.interact(srect, Id::new("tab-reopen-sidebar"), Sense::click());
+                    if sresp.hovered() {
+                        p.rect_filled(srect, 6.0, pal.hover);
+                    }
+                    icons::icon(p, srect.center(), "side", pal.text_muted);
+                    if sresp.on_hover_text("Show Projects sidebar (Ctrl+B)").clicked() {
                         self.action(ctx, "side");
                     }
-                    ui.add_space(4.0);
+                    cursor_x = srect.right() + 8.0;
+                }
 
-                    let mut switch = None;
-                    let mut close = None;
-                    let mut add = false;
-
-                    ScrollArea::horizontal()
-                        .id_salt("tab-strip-scroll")
-                        .show(ui, |ui| {
-                            ui.horizontal_centered(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                for (i, t) in self.tabs.iter().enumerate() {
-                                    let is_active = i == self.active;
-                                    Frame::new()
-                                        .fill(if is_active {
-                                            pal.tab_active
-                                        } else {
-                                            Color32::TRANSPARENT
-                                        })
-                                        .stroke(if is_active {
-                                            Stroke::new(1.0, pal.island_border)
-                                        } else {
-                                            Stroke::NONE
-                                        })
-                                        .corner_radius(CornerRadius::same(6))
-                                        .inner_margin(Margin::symmetric(8, 3))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 5.0;
-                                                if t.dirty {
-                                                    let (dr, _) = ui.allocate_exact_size(
-                                                        vec2(6.0, 6.0),
-                                                        Sense::hover(),
-                                                    );
-                                                    ui.painter().circle_filled(
-                                                        dr.center(),
-                                                        3.0,
-                                                        pal.accent,
-                                                    );
-                                                }
-                                                let lbl = RichText::new(&t.label)
-                                                    .size(12.5)
-                                                    .color(if is_active {
-                                                        pal.text
-                                                    } else {
-                                                        pal.text_muted
-                                                    });
-                                                let resp = ui.add(Button::new(lbl).frame(false));
-                                                if resp.clicked() {
-                                                    switch = Some(i);
-                                                }
-                                                if resp.middle_clicked() {
-                                                    close = Some(i);
-                                                }
-                                                if ui
-                                                    .add(
-                                                        Button::new(
-                                                            RichText::new("×")
-                                                                .size(12.0)
-                                                                .color(pal.text_muted),
-                                                        )
-                                                        .frame(false),
-                                                    )
-                                                    .on_hover_text("Close tab (Ctrl+W)")
-                                                    .clicked()
-                                                {
-                                                    close = Some(i);
-                                                }
-                                            });
-                                        });
-                                }
-                                if ui
-                                    .add(
-                                        Button::new(
-                                            RichText::new("+").size(15.0).color(pal.text_muted),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .on_hover_text("New drawing tab (Ctrl+N)")
-                                    .clicked()
-                                {
-                                    add = true;
-                                }
-                            });
-                        });
-
-                    if add {
-                        self.action(ctx, "new");
+                // Right-side status / Save button
+                let right_edge = {
+                    let t = &self.tabs[self.active];
+                    if t.dirty {
+                        let save_rect = Rect::from_min_size(
+                            pos2(bar.right() - 64.0, bar.top() + 6.0),
+                            vec2(54.0, 26.0),
+                        );
+                        let sresp = ui.interact(save_rect, Id::new("tab-save-btn"), Sense::click());
+                        p.rect_filled(
+                            save_rect,
+                            6.0,
+                            if sresp.hovered() { pal.accent } else { pal.active_bg },
+                        );
+                        p.text(
+                            save_rect.center(),
+                            Align2::CENTER_CENTER,
+                            "Save",
+                            FontId::proportional(12.0),
+                            if sresp.hovered() { Color32::from_rgb(18, 18, 22) } else { pal.active_fg },
+                        );
+                        if sresp.on_hover_text("Save (Ctrl+S)").clicked() {
+                            save_tab = Some(self.active);
+                        }
+                        save_rect.left() - 10.0
+                    } else if t.path.is_some() {
+                        p.text(
+                            pos2(bar.right() - 12.0, bar.center().y),
+                            Align2::RIGHT_CENTER,
+                            "Saved",
+                            FontId::proportional(11.5),
+                            pal.text_muted,
+                        );
+                        bar.right() - 56.0
+                    } else {
+                        bar.right() - 12.0
                     }
-                    if let Some(i) = switch {
-                        self.switch(i);
+                };
+
+                // Modern connected Chrome/IDE tabs positioned cleanly with ZERO vertical clipping!
+                let tab_count = self.tabs.len().max(1);
+                let avail_w = (right_edge - cursor_x - 36.0).max(90.0);
+                let tab_w = (avail_w / tab_count as f32).clamp(96.0, 196.0);
+                let tab_top = bar.top() + 5.0;
+                let tab_bottom = bar.bottom();
+                let hover_pos = ui.input(|inp| inp.pointer.hover_pos());
+
+                for (i, t) in self.tabs.iter().enumerate() {
+                    if cursor_x + 48.0 > right_edge - 34.0 {
+                        break;
                     }
-                    if let Some(i) = close {
-                        self.switch(i);
-                        self.action(ctx, "close");
+                    let w = tab_w.min((right_edge - 36.0 - cursor_x).max(48.0));
+                    let rect = Rect::from_min_max(pos2(cursor_x, tab_top), pos2(cursor_x + w, tab_bottom));
+                    let is_active = i == self.active;
+                    let resp = ui.interact(rect, Id::new(("top-tab", i)), Sense::click());
+
+                    let close_rect = Rect::from_center_size(
+                        pos2(rect.right() - 16.0, rect.center().y),
+                        vec2(18.0, 18.0),
+                    );
+                    let over_close = hover_pos.is_some_and(|hp| close_rect.contains(hp));
+
+                    let top_rounding = CornerRadius {
+                        nw: 8,
+                        ne: 8,
+                        sw: 0,
+                        se: 0,
+                    };
+
+                    if is_active {
+                        // Seamless elevated tab connected directly into the canvas below!
+                        let fill_rect = Rect::from_min_max(
+                            rect.min,
+                            pos2(rect.right(), rect.bottom() + 1.0),
+                        );
+                        p.rect_filled(fill_rect, top_rounding, active_tab_bg);
+                        let border = Stroke::new(1.0, pal.sidebar_border);
+                        p.line_segment(
+                            [pos2(rect.left() + 0.5, rect.top() + 8.0), pos2(rect.left() + 0.5, rect.bottom())],
+                            border,
+                        );
+                        p.line_segment(
+                            [pos2(rect.right() - 0.5, rect.top() + 8.0), pos2(rect.right() - 0.5, rect.bottom())],
+                            border,
+                        );
+                        // Crisp 2px lavender top accent bar
+                        p.rect_filled(
+                            Rect::from_min_size(
+                                pos2(rect.left() + 8.0, rect.top()),
+                                vec2((rect.width() - 16.0).max(8.0), 2.0),
+                            ),
+                            1.0,
+                            pal.accent,
+                        );
+                    } else {
+                        if resp.hovered() {
+                            let hrect = Rect::from_min_max(
+                                pos2(rect.left() + 2.0, rect.top() + 2.0),
+                                pos2(rect.right() - 2.0, rect.bottom() - 4.0),
+                            );
+                            p.rect_filled(hrect, 6.0, hover_tab_bg);
+                        }
+                        if i + 1 < tab_count && i + 1 != self.active {
+                            p.line_segment(
+                                [
+                                    pos2(rect.right(), rect.top() + 8.0),
+                                    pos2(rect.right(), rect.bottom() - 8.0),
+                                ],
+                                Stroke::new(1.0, pal.divider.gamma_multiply(0.7)),
+                            );
+                        }
                     }
 
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let t = &self.tabs[self.active];
-                        if t.dirty {
-                            if ui
-                                .add(
-                                    Button::new(
-                                        RichText::new("Save").size(11.5).color(pal.active_fg),
-                                    )
-                                    .fill(pal.active_bg)
-                                    .corner_radius(5.0),
-                                )
-                                .on_hover_text("Save (Ctrl+S)")
-                                .clicked()
-                            {
-                                self.action(ctx, "save");
-                            }
-                        } else if t.path.is_some() {
-                            ui.label(RichText::new("Saved").size(11.0).color(pal.text_muted));
+                    // Crisp small sketch page icon
+                    let ic = pos2(rect.left() + 16.0, rect.center().y);
+                    let ic_col = if is_active { pal.accent } else { pal.text_muted };
+                    p.rect_stroke(
+                        Rect::from_center_size(ic, vec2(9.0, 11.0)),
+                        1.5,
+                        Stroke::new(1.15, ic_col),
+                        StrokeKind::Middle,
+                    );
+
+                    // Tab label (perfectly vertically centered & clipped cleanly)
+                    let title_col = if is_active {
+                        pal.text
+                    } else if resp.hovered() {
+                        pal.text.gamma_multiply(0.92)
+                    } else {
+                        pal.text_muted
+                    };
+                    let title_x = rect.left() + 28.0;
+                    let galley = p.layout_no_wrap(
+                        t.label.clone(),
+                        FontId::proportional(12.5),
+                        title_col,
+                    );
+                    let clip_p = p.with_clip_rect(Rect::from_min_max(
+                        pos2(title_x, rect.top()),
+                        pos2(rect.right() - 28.0, rect.bottom()),
+                    ));
+                    clip_p.galley(
+                        pos2(title_x, rect.center().y - galley.size().y * 0.5),
+                        galley,
+                        title_col,
+                    );
+
+                    // Dirty dot OR Close (×) button
+                    if t.dirty && !resp.hovered() {
+                        p.circle_filled(close_rect.center(), 3.2, pal.accent);
+                    } else if is_active || resp.hovered() {
+                        if over_close {
+                            p.rect_filled(close_rect, 4.0, pal.hover);
+                        }
+                        p.text(
+                            close_rect.center(),
+                            Align2::CENTER_CENTER,
+                            "×",
+                            FontId::proportional(13.5),
+                            if over_close { pal.text } else { pal.text_muted },
+                        );
+                    }
+
+                    if resp.middle_clicked() {
+                        close = Some(i);
+                    } else if resp.clicked() {
+                        if over_close && (is_active || resp.hovered()) {
+                            close = Some(i);
+                        } else {
+                            switch = Some(i);
+                        }
+                    }
+
+                    resp.context_menu(|ui| {
+                        ui.set_min_width(150.0);
+                        if ui.button("Save").clicked() {
+                            save_tab = Some(i);
+                            ui.close_menu();
+                        }
+                        if ui.button("Close tab").clicked() {
+                            close = Some(i);
+                            ui.close_menu();
+                        }
+                        if tab_count > 1 && ui.button("Close other tabs").clicked() {
+                            close_others = Some(i);
+                            ui.close_menu();
                         }
                     });
-                });
+
+                    cursor_x += w;
+                }
+
+                // Clean '+' new-tab button right after the last tab
+                let plus_rect = Rect::from_min_size(
+                    pos2(cursor_x + 6.0, bar.top() + 6.0),
+                    vec2(26.0, 26.0),
+                );
+                let presp = ui.interact(plus_rect, Id::new("tab-new-btn"), Sense::click());
+                if presp.hovered() {
+                    p.rect_filled(plus_rect, 6.0, pal.hover);
+                }
+                p.text(
+                    plus_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "+",
+                    FontId::proportional(16.0),
+                    if presp.hovered() { pal.text } else { pal.text_muted },
+                );
+                if presp.on_hover_text("New drawing tab (Ctrl+N)").clicked() {
+                    add = true;
+                }
+
+                // Double-click empty strip space to open a new tab
+                let empty_left = plus_rect.right() + 4.0;
+                if right_edge > empty_left + 12.0 {
+                    let empty_rect = Rect::from_min_max(
+                        pos2(empty_left, bar.top()),
+                        pos2(right_edge, bar.bottom()),
+                    );
+                    let eresp = ui.interact(empty_rect, Id::new("tab-empty-strip"), Sense::click());
+                    if eresp.double_clicked() {
+                        add = true;
+                    }
+                }
+
+                if add {
+                    self.action(ctx, "new");
+                }
+                if let Some(i) = switch {
+                    self.switch(i);
+                }
+                if let Some(i) = save_tab {
+                    self.switch(i);
+                    self.action(ctx, "save");
+                }
+                if let Some(i) = close {
+                    self.switch(i);
+                    self.action(ctx, "close");
+                }
+                if let Some(keep) = close_others {
+                    self.switch(keep);
+                    let mut idx = 0;
+                    while self.tabs.len() > 1 {
+                        if idx == self.active {
+                            idx += 1;
+                            continue;
+                        }
+                        if !self.confirm(idx) {
+                            break;
+                        }
+                        self.tabs.remove(idx);
+                        if idx < self.active {
+                            self.active -= 1;
+                        }
+                    }
+                    self.prefs();
+                }
             });
     }
 
@@ -159,32 +323,32 @@ impl App {
         }
         SidePanel::left("projects-sidebar")
             .resizable(true)
-            .default_width(220.0)
-            .width_range(165.0..=380.0)
+            .default_width(260.0)
+            .width_range(200.0..=420.0)
             .frame(
                 Frame::new()
                     .fill(pal.sidebar)
                     .stroke(Stroke::new(1.0, pal.sidebar_border))
-                    .inner_margin(Margin::same(10)),
+                    .inner_margin(Margin::symmetric(12, 12)),
             )
             .show(ctx, |ui| {
-                if !enabled {
+                if !enabled && self.sidebar_rename.is_none() {
                     ui.disable();
                 }
                 ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
                     icons::icon(ui.painter(), r.center(), "mark", pal.accent);
-                    ui.label(RichText::new("Projects").strong().size(14.0).color(pal.text));
+                    ui.label(RichText::new("Projects").strong().size(15.0).color(pal.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .add(Button::new(RichText::new("×").color(pal.text_muted)).frame(false))
+                            .add(Button::new(RichText::new("×").size(15.0).color(pal.text_muted)).frame(false))
                             .on_hover_text("Hide sidebar (Ctrl+B)")
                             .clicked()
                         {
                             self.action(ctx, "side");
                         }
                         if ui
-                            .add(Button::new(RichText::new("↻").color(pal.text_muted)).frame(false))
+                            .add(Button::new(RichText::new("↻").size(14.0).color(pal.text_muted)).frame(false))
                             .on_hover_text("Refresh project folders")
                             .clicked()
                         {
@@ -194,24 +358,29 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 if ui
                     .add_sized(
-                        [ui.available_width(), 28.0],
-                        Button::new(RichText::new("+  Open project folder").size(12.5))
+                        [ui.available_width(), 34.0],
+                        Button::new(RichText::new("+   Open project folder").size(13.0))
                             .fill(pal.island)
                             .stroke(Stroke::new(1.0, pal.island_border))
-                            .corner_radius(6.0),
+                            .corner_radius(8.0),
                     )
                     .clicked()
                 {
                     self.action(ctx, "folder");
                 }
-                ui.add_space(8.0);
+                ui.add_space(10.0);
 
                 let active_path = self.tabs[self.active].path.clone();
                 let mut open_path = None;
                 let mut new_in_dir = None;
+                let mut rename_file: Option<(PathBuf, String)> = None;
+                let mut dup_file: Option<PathBuf> = None;
+                let mut del_file: Option<PathBuf> = None;
+                let mut rename_folder: Option<(PathBuf, String)> = None;
+                let mut refresh_idx: Option<usize> = None;
                 let mut remove_idx = None;
                 let mut changed = false;
 
@@ -221,17 +390,31 @@ impl App {
                         if self.projects.is_empty() {
                             ui.add_space(12.0);
                             ui.label(
-                                RichText::new("Open a folder to organize and switch between .excalidraw diagrams across projects.")
-                                    .small()
+                                RichText::new("Open a folder to organize and switch between .excalidraw diagrams across projects.\n\nRight-click any project or drawing to rename, duplicate, or delete.")
+                                    .size(12.5)
                                     .color(pal.text_muted),
                             );
                         } else {
                             for (i, p) in self.projects.iter_mut().enumerate() {
-                                let (act, tog) = p.ui(ui, active_path.as_deref(), pal);
+                                let (act, tog) = p.ui(
+                                    ui,
+                                    active_path.as_deref(),
+                                    pal,
+                                    &mut self.sidebar_rename,
+                                );
                                 changed |= tog;
                                 match act {
                                     ProjectAction::Open(path) => open_path = Some(path),
                                     ProjectAction::NewInFolder(dir) => new_in_dir = Some(dir),
+                                    ProjectAction::RenameFile(path, name) => {
+                                        rename_file = Some((path, name))
+                                    }
+                                    ProjectAction::DuplicateFile(path) => dup_file = Some(path),
+                                    ProjectAction::DeleteFile(path) => del_file = Some(path),
+                                    ProjectAction::RenameFolder(path, name) => {
+                                        rename_folder = Some((path, name))
+                                    }
+                                    ProjectAction::Refresh => refresh_idx = Some(i),
                                     ProjectAction::Remove => remove_idx = Some(i),
                                     ProjectAction::None => {}
                                 }
@@ -242,33 +425,49 @@ impl App {
                         if self.tabs.len() > 1 {
                             ui.add_space(14.0);
                             ui.separator();
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
                             ui.label(
                                 RichText::new("OPEN TABS")
-                                    .size(10.5)
+                                    .size(11.0)
                                     .strong()
                                     .color(pal.text_muted),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(6.0);
+                            ui.spacing_mut().item_spacing.y = 3.0;
                             let mut pick_tab = None;
                             for (i, tab) in self.tabs.iter().enumerate() {
                                 let is_cur = i == self.active;
-                                let txt = format!("{}{}", if tab.dirty { "• " } else { "" }, tab.label);
-                                if ui
-                                    .add_sized(
-                                        [ui.available_width(), 24.0],
-                                        Button::new(RichText::new(txt).size(12.5).color(
-                                            if is_cur { pal.active_fg } else { pal.text },
-                                        ))
-                                        .fill(if is_cur {
-                                            pal.active_bg
-                                        } else {
-                                            Color32::TRANSPARENT
-                                        })
-                                        .corner_radius(5.0),
-                                    )
-                                    .clicked()
-                                {
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 32.0),
+                                    Sense::click(),
+                                );
+                                let p = ui.painter();
+                                if is_cur {
+                                    p.rect_filled(rect, 7.0, pal.active_bg);
+                                    p.rect_filled(
+                                        Rect::from_min_size(
+                                            pos2(rect.left() + 2.0, rect.top() + 7.0),
+                                            vec2(3.0, rect.height() - 14.0),
+                                        ),
+                                        2.0,
+                                        pal.accent,
+                                    );
+                                } else if resp.hovered() {
+                                    p.rect_filled(rect, 7.0, pal.hover);
+                                }
+                                let txt = format!(
+                                    "{}{}",
+                                    if tab.dirty { "• " } else { "" },
+                                    tab.label
+                                );
+                                p.text(
+                                    pos2(rect.left() + 14.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    txt,
+                                    FontId::proportional(13.0),
+                                    if is_cur { pal.active_fg } else { pal.text },
+                                );
+                                if resp.clicked() {
                                     pick_tab = Some(i);
                                 }
                             }
@@ -278,12 +477,27 @@ impl App {
                         }
                     });
 
+                if let Some(i) = refresh_idx {
+                    self.projects[i].refresh();
+                }
                 if let Some(i) = remove_idx {
                     self.projects.remove(i);
                     changed = true;
                 }
                 if changed {
                     self.prefs();
+                }
+                if let Some((path, name)) = rename_folder {
+                    self.rename_project_folder(path, name);
+                }
+                if let Some((path, name)) = rename_file {
+                    self.rename_drawing_file(path, name);
+                }
+                if let Some(path) = dup_file {
+                    self.duplicate_drawing_file(path);
+                }
+                if let Some(path) = del_file {
+                    self.delete_drawing_file(path);
                 }
                 if let Some(path) = open_path {
                     self.open(path);
@@ -607,16 +821,18 @@ impl App {
                     });
             });
 
-        // 4. LEFT FLOATING PROPERTIES INSPECTOR ISLAND (auto-shown when drawing or element selected!)
+        // 4. LEFT FLOATING PROPERTIES INSPECTOR ISLAND (auto-shown when drawing, editing text, or element selected!)
         let show_props = !self.menu_open
-            && (!self.tabs[self.active].sel.is_empty()
+            && (self.editor.edit.is_some()
+                || !self.tabs[self.active].sel.is_empty()
                 || !matches!(self.editor.tool, "select" | "hand" | "eraser" | "laser"));
         if show_props {
             Area::new(Id::new("excali-properties"))
                 .fixed_pos(pos2(f.left() + 14.0, f.top() + 66.0))
                 .order(Order::Foreground)
                 .show(ctx, |ui| {
-                    if !enabled {
+                    // Keep Properties enabled while typing inline text so S/M/L/XL, font, and color work live!
+                    if self.command_palette.is_some() {
                         ui.disable();
                     }
                     pal.island_frame()
@@ -740,14 +956,21 @@ impl App {
     fn render_properties_panel(&mut self, ui: &mut Ui, ctx: &Context, pal: Palette) {
         let t = &self.tabs[self.active];
         let sel_count = t.sel.len();
-        let has_arrow = self.editor.tool == "arrow"
-            || t.sel.iter().any(|&i| kind(&t.elems()[i]) == "arrow");
-        let has_text = self.editor.tool == "text"
+        let editing_text = self.editor.edit.is_some();
+        let has_arrow = !editing_text
+            && (self.editor.tool == "arrow"
+                || t.sel.iter().any(|&i| kind(&t.elems()[i]) == "arrow"));
+        let has_text = editing_text
+            || self.editor.tool == "text"
             || t.sel.iter().any(|&i| {
                 kind(&t.elems()[i]) == "text" || t.bound_text_of(i).is_some()
             });
-        let has_shape = matches!(self.editor.tool, "rectangle" | "diamond" | "ellipse")
-            || t.sel.iter().any(|&i| is_container_shape(&t.elems()[i]));
+        let has_shape = !editing_text
+            && (matches!(self.editor.tool, "rectangle" | "diamond" | "ellipse")
+                || t.sel.iter().any(|&i| is_container_shape(&t.elems()[i])));
+        let text_only = editing_text
+            || (self.editor.tool == "text" && sel_count == 0)
+            || (sel_count > 0 && t.sel.iter().all(|&i| kind(&t.elems()[i]) == "text"));
 
         // Stroke color
         section_label(ui, "Stroke", pal);
@@ -832,6 +1055,8 @@ impl App {
             }
         }
 
+        // Shape/line-only stroke geometry controls (hidden when Text tool / pure text is active, exact Excalidraw!)
+        if !text_only {
         // Stroke width
         ui.add_space(8.0);
         section_label(ui, "Stroke width", pal);
@@ -939,6 +1164,7 @@ impl App {
                 });
             }
         });
+        }
 
         // Arrow type & Arrowheads
         if has_arrow {
@@ -1022,11 +1248,35 @@ impl App {
                     }
                 }
             });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             section_label(ui, "Font size", pal);
             ui.horizontal(|ui| {
-                for (sz, lbl) in [(16.0, "S"), (20.0, "M"), (28.0, "L"), (36.0, "XL")] {
-                    if pill_btn(ui, lbl, (self.editor.font_size - sz).abs() < 1.5, pal) {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                for (sz, lbl, tip) in [
+                    (16.0, "S", "Small (16px)"),
+                    (20.0, "M", "Medium (20px)"),
+                    (28.0, "L", "Large (28px)"),
+                    (36.0, "XL", "Extra large (36px)"),
+                ] {
+                    let active = (self.editor.font_size - sz).abs() < 1.5;
+                    let fill = if active {
+                        pal.active_bg
+                    } else if pal.dark {
+                        Color32::from_rgb(44, 44, 52)
+                    } else {
+                        Color32::from_rgb(242, 242, 247)
+                    };
+                    let fg = if active { pal.active_fg } else { pal.text };
+                    if ui
+                        .add_sized(
+                            [38.0, 28.0],
+                            Button::new(RichText::new(lbl).size(12.5).strong().color(fg))
+                                .fill(fill)
+                                .corner_radius(6.0),
+                        )
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
                         self.editor.font_size = sz;
                         self.apply_prop(|e| {
                             if kind(e) == "text" {
@@ -1038,6 +1288,26 @@ impl App {
                     }
                 }
             });
+            ui.add_space(4.0);
+            let mut fs = self.editor.font_size;
+            if ui
+                .add(
+                    Slider::new(&mut fs, 8.0..=120.0)
+                        .step_by(1.0)
+                        .suffix("px")
+                        .show_value(true),
+                )
+                .changed()
+            {
+                self.editor.font_size = fs;
+                self.apply_prop(|e| {
+                    if kind(e) == "text" {
+                        e["fontSize"] = json!(fs);
+                        let s = e["text"].as_str().unwrap_or("").to_owned();
+                        set_text_metrics(e, &s);
+                    }
+                });
+            }
             ui.add_space(6.0);
             section_label(ui, "Text align", pal);
             ui.horizontal(|ui| {
@@ -1408,10 +1678,12 @@ impl eframe::App for App {
 
         self.shortcuts(ctx);
         let pal = Palette::for_mode(self.dark_mode);
-        let enabled = self.editor.edit.is_none() && self.command_palette.is_none();
+        let enabled = self.editor.edit.is_none()
+            && self.command_palette.is_none()
+            && self.sidebar_rename.is_none();
 
-        self.render_top_tab_bar(ctx, pal, enabled);
         self.render_projects_sidebar(ctx, pal, enabled);
+        self.render_top_tab_bar(ctx, pal, enabled);
 
         if enabled && !self.zen_mode {
             match self.library.ui(ctx, &self.tabs[self.active], pal, self.dark_mode) {
@@ -1429,7 +1701,10 @@ impl eframe::App for App {
                     self.fit();
                     self.need_fit = false;
                 }
-                let canvas_interactive = enabled && !self.menu_open && !self.more_tools_open;
+                let canvas_interactive = self.command_palette.is_none()
+                    && self.sidebar_rename.is_none()
+                    && !self.menu_open
+                    && !self.more_tools_open;
                 let canvas_rect = self.editor.canvas(
                     ui,
                     &mut self.tabs[self.active],

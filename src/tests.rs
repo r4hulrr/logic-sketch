@@ -125,3 +125,25 @@ fn digital_logic_pack_components_are_valid_and_exportable() {
     let img = image::open(png).unwrap();
     assert!(img.width() > 200 && img.height() > 100);
 }
+
+#[test]
+fn selecting_text_or_gate_preserves_rounded_excalidraw_shapes() {
+    let mut ed = Editor::default();
+    assert!(ed.rounded);
+    assert_eq!(ed.roughness, 1);
+    assert!((ed.width - 2.0).abs() < 0.01);
+
+    // Selecting a text element (roundness=null, strokeWidth=1) must NOT break rectangle defaults.
+    let txt = element("text", pos2(0.0, 0.0), "#1e1e1e", 1.0, "transparent");
+    ed.sync_from_element(&txt);
+    assert!(ed.rounded);
+    assert_eq!(ed.roughness, 1);
+    assert!((ed.width - 2.0).abs() < 0.01);
+
+    // Selecting a frame (roughness=0, roundness=null) must NOT break rectangle defaults.
+    let frame = element("frame", pos2(0.0, 0.0), "#bbb", 1.0, "transparent");
+    ed.sync_from_element(&frame);
+    assert!(ed.rounded);
+    assert_eq!(ed.roughness, 1);
+    assert_eq!(ed.color, "#1e1e1e");
+}

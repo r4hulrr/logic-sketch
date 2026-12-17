@@ -48,6 +48,7 @@ pub struct App {
     pub count: usize,
     pub editor: Editor,
     pub projects: Vec<Project>,
+    pub sidebar_rename: Option<projects::SidebarRename>,
     pub side: bool,
     pub dark_mode: bool,
     pub zen_mode: bool,
@@ -76,10 +77,14 @@ impl App {
         let pref = Prefs::load();
         theme::apply_visuals(ctx, pref.dark_mode);
 
+        let folder_names = pref.folder_names;
         let projects = pref
             .folders
             .into_iter()
-            .map(|(p, x)| Project::new(p, x))
+            .map(|(p, x)| {
+                let name = folder_names.get(&p).cloned();
+                Project::new(p, x, name)
+            })
             .collect();
         let mut tabs: Vec<_> = pref
             .files
@@ -106,6 +111,7 @@ impl App {
             count,
             editor,
             projects,
+            sidebar_rename: None,
             side: !pref.hide_sidebar,
             dark_mode: pref.dark_mode,
             zen_mode: false,
@@ -132,12 +138,23 @@ impl App {
     }
 
     pub fn prefs(&self) {
+        let folder_names = self
+            .projects
+            .iter()
+            .filter_map(|p| {
+                p.display_name
+                    .as_ref()
+                    .filter(|n| !n.trim().is_empty())
+                    .map(|n| (p.path.clone(), n.clone()))
+            })
+            .collect();
         Prefs {
             folders: self
                 .projects
                 .iter()
                 .map(|p| (p.path.clone(), p.expanded))
                 .collect(),
+            folder_names,
             files: self.tabs.iter().filter_map(|t| t.path.clone()).collect(),
             active: self.tabs[self.active].path.clone(),
             hide_sidebar: !self.side,
@@ -202,7 +219,126 @@ impl App {
         self.switch(self.tabs.len() - 1);
     }
 
+    pub fn rename_project_folder(&mut self, path: PathBuf, new_name: String) {
+        let trimmed = new_name.trim().to_owned();
+        if let Some(p) = self.projects.iter_mut().find(|p| p.path == path) {
+            p.display_name = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            };
+            self.prefs();
+        }
+    }
+
+    pub fn rename_drawing_file(&mut self, old_path: PathBuf, new_stem: String) {
+        let clean = new_stem
+            .trim()
+            .trim_end_matches(".excalidraw")
+            .trim()
+            .to_owned();
+        if clean.is_empty()
+            || clean.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        {
+            self.message = Some("Choose a valid filename without path characters.".into());
+            return;
+        }
+        let Some(parent) = old_path.parent() else {
+            return;
+        };
+        let new_path = parent.join(format!("{clean}.excalidraw"));
+        if new_path == old_path {
+            return;
+        }
+        if new_path.exists() {
+            self.message = Some(format!("{clean}.excalidraw already exists in this folder."));
+            return;
+        }
+        let old_canon = old_path.canonicalize().unwrap_or_else(|_| old_path.clone());
+        if let Err(e) = fs::rename(&old_path, &new_path) {
+            self.message = Some(format!("Could not rename drawing: {e}"));
+            return;
+        }
+        let new_canon = new_path.canonicalize().unwrap_or(new_path);
+        for tab in &mut self.tabs {
+            if tab.path.as_ref() == Some(&old_canon) || tab.path.as_ref() == Some(&old_path) {
+                tab.path = Some(new_canon.clone());
+                tab.label = file_label(&new_canon);
+            }
+        }
+        for p in &mut self.projects {
+            p.refresh();
+        }
+        self.prefs();
+    }
+
+    pub fn duplicate_drawing_file(&mut self, src_path: PathBuf) {
+        let Some(parent) = src_path.parent() else {
+            return;
+        };
+        let stem = file_label(&src_path);
+        let mut n = 1usize;
+        let dst = loop {
+            let suffix = if n == 1 {
+                "copy".to_owned()
+            } else {
+                format!("copy-{n}")
+            };
+            let cand = parent.join(format!("{stem}-{suffix}.excalidraw"));
+            if !cand.exists() {
+                break cand;
+            }
+            n += 1;
+        };
+        if let Err(e) = fs::copy(&src_path, &dst) {
+            self.message = Some(format!("Could not duplicate drawing: {e}"));
+            return;
+        }
+        for p in &mut self.projects {
+            p.refresh();
+        }
+        self.open(dst);
+    }
+
+    pub fn delete_drawing_file(&mut self, path: PathBuf) {
+        let label = file_label(&path);
+        if MessageDialog::new()
+            .set_title("Delete drawing")
+            .set_description(format!("Permanently delete \"{label}.excalidraw\" from disk?"))
+            .set_buttons(MessageButtons::YesNo)
+            .show()
+            != MessageDialogResult::Yes
+        {
+            return;
+        }
+        let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if let Err(e) = fs::remove_file(&path) {
+            self.message = Some(format!("Could not delete drawing: {e}"));
+            return;
+        }
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.path.as_ref() == Some(&canon) || t.path.as_ref() == Some(&path))
+        {
+            self.tabs.remove(i);
+            if self.tabs.is_empty() {
+                self.count += 1;
+                self.tabs.push(Tab::new(self.count));
+            }
+            self.active = self.active.min(self.tabs.len() - 1);
+        }
+        for p in &mut self.projects {
+            p.refresh();
+        }
+        self.prefs();
+    }
+
     pub fn fit(&mut self) {
+        self.fit_animated(false);
+    }
+
+    pub fn fit_animated(&mut self, animate: bool) {
         let t = &mut self.tabs[self.active];
         let b = t
             .elems()
@@ -212,10 +348,18 @@ impl App {
             .reduce(|a, b| a.union(b));
         if let Some(b) = b {
             if self.frame.width() > 60.0 && self.frame.height() > 60.0 {
-                t.zoom = ((self.frame.width() - 120.0) / b.width().max(1.0))
+                let tz = ((self.frame.width() - 120.0) / b.width().max(1.0))
                     .min((self.frame.height() - 120.0) / b.height().max(1.0))
                     .clamp(0.1, 1.5);
-                t.pan = self.frame.size() / 2.0 - b.center().to_vec2() * t.zoom;
+                let tp = self.frame.size() / 2.0 - b.center().to_vec2() * tz;
+                if animate {
+                    t.target_zoom = Some(tz);
+                    t.target_pan = Some(tp);
+                } else {
+                    t.zoom = tz;
+                    t.pan = tp;
+                    t.cancel_camera_anim();
+                }
             }
         }
     }
@@ -385,7 +529,7 @@ impl App {
                         p.expanded = true;
                         p.refresh();
                     } else {
-                        self.projects.push(Project::new(path, true));
+                        self.projects.push(Project::new(path, true, None));
                     }
                     self.side = true;
                     self.prefs();
@@ -426,24 +570,33 @@ impl App {
             }
             "undo" | "redo" => self.tabs[self.active].history(a == "redo"),
             "delete" => self.tabs[self.active].delete(),
-            "fit" => self.fit(),
+            "fit" => {
+                self.fit_animated(true);
+                ctx.request_repaint();
+            }
             "zoom_reset" => {
                 let t = &mut self.tabs[self.active];
                 let mid = self.frame.size() / 2.0;
-                let old = t.zoom;
-                t.zoom = 1.0;
-                t.pan = mid - (mid - t.pan) * t.zoom / old;
+                let base_z = t.target_zoom.unwrap_or(t.zoom);
+                let base_p = t.target_pan.unwrap_or(t.pan);
+                let tz = 1.0;
+                t.target_zoom = Some(tz);
+                t.target_pan = Some(mid - (mid - base_p) * tz / base_z);
+                ctx.request_repaint();
             }
             "zoom_in" | "zoom_out" => {
                 let t = &mut self.tabs[self.active];
-                let old = t.zoom;
-                t.zoom = if a == "zoom_in" {
-                    (old * 1.25).min(16.0)
+                let base_z = t.target_zoom.unwrap_or(t.zoom);
+                let base_p = t.target_pan.unwrap_or(t.pan);
+                let tz = if a == "zoom_in" {
+                    (base_z * 1.25).min(20.0)
                 } else {
-                    (old / 1.25).max(0.1)
+                    (base_z / 1.25).max(0.08)
                 };
                 let mid = self.frame.size() / 2.0;
-                t.pan = mid - (mid - t.pan) * t.zoom / old;
+                t.target_zoom = Some(tz);
+                t.target_pan = Some(mid - (mid - base_p) * tz / base_z);
+                ctx.request_repaint();
             }
             "side" => {
                 self.side = !self.side;
@@ -903,7 +1056,10 @@ impl App {
     }
 
     pub fn shortcuts(&mut self, ctx: &Context) {
-        if self.editor.edit.is_some() || self.command_palette.is_some() {
+        if self.editor.edit.is_some()
+            || self.command_palette.is_some()
+            || self.sidebar_rename.is_some()
+        {
             return;
         }
         for ev in ctx.input(|i| i.events.clone()) {
@@ -1050,6 +1206,20 @@ impl App {
 
     pub fn apply_prop<F: FnMut(&mut Value)>(&mut self, mut f: F) {
         let t = &mut self.tabs[self.active];
+        // If actively editing inline text, apply property live to the text being edited!
+        if let Some(edit_state) = &self.editor.edit {
+            let ti = edit_state.index;
+            if let Some(e) = t.elems_mut().get_mut(ti) {
+                f(e);
+                let s = e["text"].as_str().unwrap_or("").to_owned();
+                set_text_metrics(e, &s);
+                touch(e);
+            }
+            if let Some(ci) = edit_state.container {
+                bindings::sync_bound_text_position(t, ci, ti);
+            }
+            return;
+        }
         if t.sel.is_empty() {
             return;
         }

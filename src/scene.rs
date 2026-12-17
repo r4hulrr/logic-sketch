@@ -237,6 +237,8 @@ pub struct Tab {
     pub sel: Vec<usize>,
     pub pan: Vec2,
     pub zoom: f32,
+    pub target_pan: Option<Vec2>,
+    pub target_zoom: Option<f32>,
     pub dirty: bool,
 }
 
@@ -254,7 +256,32 @@ impl Tab {
             sel: vec![],
             pan: Vec2::ZERO,
             zoom: 1.0,
+            target_pan: None,
+            target_zoom: None,
             dirty: false,
+        }
+    }
+
+    pub fn cancel_camera_anim(&mut self) {
+        self.target_pan = None;
+        self.target_zoom = None;
+    }
+
+    pub fn animate_camera(&mut self, dt: f32) -> bool {
+        let (Some(tp), Some(tz)) = (self.target_pan, self.target_zoom) else {
+            return false;
+        };
+        let alpha = (1.0 - (-20.0 * dt.clamp(0.001, 0.05)).exp()).clamp(0.08, 1.0);
+        self.pan += (tp - self.pan) * alpha;
+        self.zoom += (tz - self.zoom) * alpha;
+        if (self.pan - tp).length() < 0.35 && (self.zoom - tz).abs() < 0.0015 {
+            self.pan = tp;
+            self.zoom = tz;
+            self.target_pan = None;
+            self.target_zoom = None;
+            false
+        } else {
+            true
         }
     }
 
