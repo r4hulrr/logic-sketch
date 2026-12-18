@@ -276,3 +276,91 @@ pub fn small_icon_button(
     icon(p, r.center(), name, if active { pal.active_fg } else { pal.text });
     resp.on_hover_text(tooltip)
 }
+
+/// Bold, solid-filled sculptural monochrome brand marks (4 selectable concepts).
+pub fn brand_logo(p: &Painter, c: Pos2, style: u8, fg: Color32, bg: Color32) {
+    match style % 4 {
+        // 1: Solid AND-gate silhouette with crisp negative-space diagonal nib cutout
+        0 => {
+            let mut pts = vec![c + vec2(-7.5, -7.5), c + vec2(-0.5, -7.5)];
+            for i in 0..=14 {
+                let a = -std::f32::consts::FRAC_PI_2
+                    + (i as f32 / 14.0) * std::f32::consts::PI;
+                pts.push(c + vec2(-0.5 + a.cos() * 7.5, a.sin() * 7.5));
+            }
+            pts.push(c + vec2(-7.5, 7.5));
+            p.add(Shape::convex_polygon(pts, fg, Stroke::NONE));
+            // Diagonal negative-space pen-nib cutout
+            let nib = vec![
+                c + vec2(-8.0, 6.0),
+                c + vec2(-2.2, 0.2),
+                c + vec2(3.2, -2.8),
+                c + vec2(0.2, 2.6),
+                c + vec2(-5.5, 8.2),
+            ];
+            p.add(Shape::convex_polygon(nib, bg, Stroke::NONE));
+            p.circle_filled(c + vec2(-0.3, 0.3), 1.35, fg);
+        }
+        // 2: Ultra-clean solid NAND-gate capsule + dot
+        1 => {
+            let mut pts = vec![c + vec2(-8.5, -6.5), c + vec2(-3.0, -6.5)];
+            for i in 0..=14 {
+                let a = -std::f32::consts::FRAC_PI_2
+                    + (i as f32 / 14.0) * std::f32::consts::PI;
+                pts.push(c + vec2(-3.0 + a.cos() * 6.5, a.sin() * 6.5));
+            }
+            pts.push(c + vec2(-8.5, 6.5));
+            p.add(Shape::convex_polygon(pts, fg, Stroke::NONE));
+            p.circle_filled(c + vec2(6.5, 0.0), 2.3, fg);
+        }
+        // 3: Angular circuit-trace "L" ending in a sleek nib tip
+        2 => {
+            // Vertical bar
+            p.rect_filled(
+                Rect::from_min_max(c + vec2(-7.5, -7.5), c + vec2(-4.0, 3.2)),
+                0.5,
+                fg,
+            );
+            // Chamfered corner + horizontal bar
+            let corner = vec![
+                c + vec2(-7.5, 3.0),
+                c + vec2(-4.0, 3.0),
+                c + vec2(-2.0, 4.5),
+                c + vec2(-2.0, 7.5),
+                c + vec2(-4.5, 7.5),
+            ];
+            p.add(Shape::convex_polygon(corner, fg, Stroke::NONE));
+            p.rect_filled(
+                Rect::from_min_max(c + vec2(-2.2, 4.3), c + vec2(1.0, 7.5)),
+                0.5,
+                fg,
+            );
+            // Sleek pointed nib on right
+            let nib = vec![
+                c + vec2(2.2, 3.2),
+                c + vec2(8.2, 5.8),
+                c + vec2(2.2, 8.4),
+            ];
+            p.add(Shape::convex_polygon(nib, fg, Stroke::NONE));
+            p.circle_filled(c + vec2(4.2, 5.8), 1.0, bg);
+        }
+        // 4: Diamond logic node fused with a fountain stylus nib
+        _ => {
+            let diamond = vec![
+                c + vec2(0.0, -8.2),
+                c + vec2(5.2, -3.2),
+                c + vec2(0.0, 1.5),
+                c + vec2(-5.2, -3.2),
+            ];
+            p.add(Shape::convex_polygon(diamond, fg, Stroke::NONE));
+            let nib = vec![
+                c + vec2(-3.6, 0.4),
+                c + vec2(3.6, 0.4),
+                c + vec2(0.0, 8.2),
+            ];
+            p.add(Shape::convex_polygon(nib, fg, Stroke::NONE));
+            p.line_segment([c + vec2(0.0, 3.0), c + vec2(0.0, 8.2)], Stroke::new(1.1, bg));
+            p.circle_filled(c + vec2(0.0, 2.7), 1.15, bg);
+        }
+    }
+}

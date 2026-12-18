@@ -8,6 +8,10 @@ Logic Sketch is an independent, clean-room native Rust application compatible wi
   - License: SIL Open Font License 1.1 (OFL-1.1)
   - Full license text: `assets/OFL.txt`
   - Source: Excalifont (Excalidraw open-source handwritten typeface)
+- **Inter (`assets/Inter-Regular.ttf`)**
+  - License: SIL Open Font License 1.1 (OFL-1.1)
+  - Full license text: `assets/OFL-Inter.txt`
+  - Source: Google Fonts / Rasmus Andersson (Inter UI typeface)
 
 ## Rust Crate Dependencies
 

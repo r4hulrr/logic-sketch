@@ -7,6 +7,7 @@ mod library;
 mod library_packs;
 mod lines;
 mod paint;
+mod platform_gestures;
 mod projects;
 mod scene;
 mod theme;
@@ -43,6 +44,7 @@ pub const MAIN_TOOLS: [(&str, &str, &str); 11] = [
 
 pub struct App {
     pub library: library::Library,
+    pub gestures: platform_gestures::PlatformGestures,
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub count: usize,
@@ -51,9 +53,11 @@ pub struct App {
     pub sidebar_rename: Option<projects::SidebarRename>,
     pub side: bool,
     pub dark_mode: bool,
+    pub logo_style: u8,
     pub zen_mode: bool,
     pub menu_open: bool,
     pub more_tools_open: bool,
+    pub settings_open: bool,
     pub help_open: bool,
     pub export_dialog: bool,
     pub export_opts: export::ExportOptions,
@@ -106,6 +110,7 @@ impl App {
 
         let mut app = Self {
             library: library::Library::load(),
+            gestures: platform_gestures::PlatformGestures::new(cc),
             tabs,
             active,
             count,
@@ -114,9 +119,11 @@ impl App {
             sidebar_rename: None,
             side: !pref.hide_sidebar,
             dark_mode: pref.dark_mode,
+            logo_style: pref.logo_style,
             zen_mode: false,
             menu_open: false,
             more_tools_open: false,
+            settings_open: false,
             help_open: false,
             export_dialog: false,
             export_opts: export::ExportOptions {
@@ -161,6 +168,7 @@ impl App {
             dark_mode: self.dark_mode,
             grid: self.editor.grid,
             snap_to_objects: self.editor.snap_to_objects,
+            logo_style: self.logo_style,
         }
         .save();
     }
@@ -1175,6 +1183,7 @@ impl App {
                     Key::Escape => {
                         self.menu_open = false;
                         self.more_tools_open = false;
+                        self.settings_open = false;
                         self.help_open = false;
                         self.export_dialog = false;
                         self.editor.context_menu_pos = None;
@@ -1265,15 +1274,17 @@ fn main() -> eframe::Result {
             rgba[i..i + 4].copy_from_slice(&color);
         }
     }
+    let viewport = ViewportBuilder::default()
+        .with_inner_size([1360.0, 860.0])
+        .with_min_inner_size([720.0, 460.0])
+        .with_decorations(false)
+        .with_icon(IconData {
+            rgba,
+            width: 64,
+            height: 64,
+        });
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_inner_size([1360.0, 860.0])
-            .with_min_inner_size([720.0, 460.0])
-            .with_icon(IconData {
-                rgba,
-                width: 64,
-                height: 64,
-            }),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

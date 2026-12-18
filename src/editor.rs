@@ -532,7 +532,14 @@ impl Editor {
             .reduce(|a, b| a.union(b))
     }
 
-    pub fn canvas(&mut self, ui: &mut Ui, t: &mut Tab, interactive: bool, dark: bool) -> Rect {
+    pub fn canvas(
+        &mut self,
+        ui: &mut Ui,
+        t: &mut Tab,
+        interactive: bool,
+        dark: bool,
+        platform_pinch: (f32, Vec2),
+    ) -> Rect {
         let pal = theme::Palette::for_mode(dark);
         let (r, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let p = ui.painter_at(r);
@@ -544,8 +551,8 @@ impl Editor {
 
         let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r.center());
         let hover = response.hovered() && interactive;
-        let scroll = ui.input(|i| i.smooth_scroll_delta);
-        let zoom_delta = ui.input(|i| i.zoom_delta());
+        let smooth_scroll = ui.input(|i| i.smooth_scroll_delta);
+        let egui_zoom = ui.input(|i| i.zoom_delta());
         let ctrl = ui.input(|i| i.modifiers.command);
         let shift = ui.input(|i| i.modifiers.shift);
         let alt = ui.input(|i| i.modifiers.alt);
@@ -556,18 +563,61 @@ impl Editor {
             ui.ctx().request_repaint();
         }
 
-        // Buttery-smooth Trackpad Pinch-to-Zoom & Ctrl+Scroll (via egui's zoom_delta()).
-        if hover && (zoom_delta - 1.0).abs() > 1e-4 {
+        // Inspect raw MouseWheel events so touchpad pixel-delta (Point) two-finger swipes are
+        // 100% instant 1:1 panning with zero lag and zero accidental zooming!
+        let mut touchpad_pan = Vec2::ZERO;
+        let mut saw_point_scroll = false;
+        let mut saw_line_scroll = false;
+        ui.input(|i| {
+            for ev in &i.events {
+                if let Event::MouseWheel {
+                    unit,
+                    delta,
+                    modifiers,
+                } = ev
+                {
+                    let is_zoom_mod = modifiers.ctrl || modifiers.command || modifiers.mac_cmd;
+                    match unit {
+                        MouseWheelUnit::Point if !is_zoom_mod => {
+                            saw_point_scroll = true;
+                            if modifiers.shift {
+                                touchpad_pan.x += delta.x + delta.y;
+                            } else {
+                                touchpad_pan += *delta;
+                            }
+                        }
+                        MouseWheelUnit::Line | MouseWheelUnit::Page if !is_zoom_mod => {
+                            saw_line_scroll = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+
+        // Combined Pinch-to-Zoom (native Linux Wayland zwp_pointer_gestures_v1 + macOS/Windows zoom_delta + Ctrl+Scroll).
+        let (pinch_zoom, pinch_pan) = platform_pinch;
+        let total_zoom = egui_zoom * pinch_zoom;
+        let pointer_in_canvas = hover || r.contains(pos);
+        if interactive
+            && pointer_in_canvas
+            && ((total_zoom - 1.0).abs() > 1e-4 || pinch_pan != Vec2::ZERO)
+        {
             t.cancel_camera_anim();
             let anchor = screen_to_world(pos, r, t);
-            t.zoom = (t.zoom * zoom_delta).clamp(0.08, 20.0);
-            t.pan = pos - r.min - anchor.to_vec2() * t.zoom;
+            t.zoom = (t.zoom * total_zoom).clamp(0.08, 20.0);
+            t.pan = pos - r.min - anchor.to_vec2() * t.zoom + pinch_pan;
         }
 
-        // Pure 1:1 Trackpad Two-Finger 2D Pan & Mouse Wheel Scroll Pan.
-        if hover && scroll != Vec2::ZERO && (zoom_delta - 1.0).abs() <= 1e-4 {
-            t.cancel_camera_anim();
-            t.pan += scroll;
+        // Pure 2D Trackpad Two-Finger Pan (instant 1:1 for Point deltas, smooth for notched mouse wheel).
+        if hover && (total_zoom - 1.0).abs() <= 1e-4 {
+            if saw_point_scroll && touchpad_pan != Vec2::ZERO {
+                t.cancel_camera_anim();
+                t.pan += touchpad_pan;
+            } else if (saw_line_scroll || !saw_point_scroll) && smooth_scroll != Vec2::ZERO {
+                t.cancel_camera_anim();
+                t.pan += smooth_scroll;
+            }
         }
 
         let w = screen_to_world(pos, r, t);

@@ -1,6 +1,7 @@
 use eframe::egui::*;
 
 pub const EXCALIFONT_BYTES: &[u8] = include_bytes!("../assets/Excalifont-Regular.ttf");
+pub const INTER_BYTES: &[u8] = include_bytes!("../assets/Inter-Regular.ttf");
 
 /// Excalidraw's exact quick stroke colors (light-mode canonical values, saved in JSON).
 pub const STROKE_SWATCHES: [&str; 6] = [
@@ -32,11 +33,16 @@ pub struct Palette {
     pub sidebar_border: Color32,
     pub tab_bar: Color32,
     pub tab_active: Color32,
+    pub chrome_surface: Color32,
+    pub chrome_hover: Color32,
+    pub chrome_active: Color32,
+    pub chrome_border: Color32,
     pub hover: Color32,
     pub active_bg: Color32,
     pub active_fg: Color32,
     pub accent: Color32,
     pub text: Color32,
+    pub text_secondary: Color32,
     pub text_muted: Color32,
     pub divider: Color32,
     pub danger: Color32,
@@ -50,22 +56,27 @@ impl Palette {
         if dark {
             Self {
                 dark: true,
-                canvas: Color32::from_rgb(18, 18, 18),         // #121212 exact Excalidraw dark
-                island: Color32::from_rgb(35, 35, 41),         // #232329 exact Excalidraw island
-                island_border: Color32::from_rgb(49, 49, 58),  // #31313a subtle hairline
-                sidebar: Color32::from_rgb(24, 24, 28),        // #18181c obsidian sidebar
-                sidebar_border: Color32::from_rgb(38, 38, 46), // #26262e
-                tab_bar: Color32::from_rgb(18, 18, 18),        // #121212 pure dark strip
-                tab_active: Color32::from_rgb(35, 35, 41),     // #232329 matches island
-                hover: Color32::from_rgb(46, 45, 57),          // #2e2d39 Excalidraw button hover
-                active_bg: Color32::from_rgb(64, 62, 106),     // #403e6a Excalidraw active tool
-                active_fg: Color32::from_rgb(224, 223, 255),   // #e0dfff Excalidraw active icon
-                accent: Color32::from_rgb(168, 165, 255),      // #a8a5ff Excalidraw primary
-                text: Color32::from_rgb(227, 227, 232),        // #e3e3e8 crisp neutral text
-                text_muted: Color32::from_rgb(140, 140, 152),  // #8c8c98 shortcut hints
-                divider: Color32::from_rgb(52, 52, 62),        // #34343e
-                danger: Color32::from_rgb(255, 107, 107),      // #ff6b6b
-                selection: Color32::from_rgb(168, 165, 255),   // #a8a5ff
+                canvas: Color32::from_rgb(18, 18, 18),           // #121212 exact Excalidraw dark
+                island: Color32::from_rgb(35, 35, 41),           // #232329 exact Excalidraw island
+                island_border: Color32::from_rgb(49, 49, 58),    // #31313a subtle hairline
+                sidebar: Color32::from_rgb(17, 17, 19),          // #111113 unified obsidian shell
+                sidebar_border: Color32::from_rgb(31, 31, 36),   // #1f1f24 whisper hairline
+                tab_bar: Color32::from_rgb(17, 17, 19),          // #111113 matches sidebar shell
+                tab_active: Color32::from_rgb(30, 30, 35),       // #1e1e23 neutral monochrome active tab
+                chrome_surface: Color32::from_rgb(25, 25, 29),   // #19191d subtle button surface
+                chrome_hover: Color32::from_rgb(31, 31, 36),     // #1f1f24 soft neutral hover
+                chrome_active: Color32::from_rgb(37, 37, 43),    // #25252b Antigravity active pill
+                chrome_border: Color32::from_rgb(38, 38, 44),    // #26262c subtle chrome hairline
+                hover: Color32::from_rgb(46, 45, 57),            // #2e2d39 Excalidraw island hover
+                active_bg: Color32::from_rgb(64, 62, 106),       // #403e6a Excalidraw active tool
+                active_fg: Color32::from_rgb(224, 223, 255),     // #e0dfff Excalidraw active icon
+                accent: Color32::from_rgb(168, 165, 255),        // #a8a5ff Excalidraw canvas accent
+                text: Color32::from_rgb(236, 236, 239),          // #ececef crisp Inter primary text
+                text_secondary: Color32::from_rgb(156, 156, 164),// #9c9ca4 clean secondary text
+                text_muted: Color32::from_rgb(112, 112, 121),    // #707079 muted labels
+                divider: Color32::from_rgb(38, 38, 44),          // #26262c
+                danger: Color32::from_rgb(240, 82, 82),          // #f05252
+                selection: Color32::from_rgb(168, 165, 255),     // #a8a5ff
                 shadow: Color32::from_black_alpha(110),
                 grid_dot: Color32::from_rgb(46, 46, 52),
             }
@@ -75,16 +86,21 @@ impl Palette {
                 canvas: Color32::from_rgb(255, 255, 255),
                 island: Color32::from_rgb(255, 255, 255),
                 island_border: Color32::from_rgb(232, 232, 238),
-                sidebar: Color32::from_rgb(248, 248, 250),
-                sidebar_border: Color32::from_rgb(228, 228, 234),
-                tab_bar: Color32::from_rgb(244, 244, 248),
+                sidebar: Color32::from_rgb(246, 246, 248),
+                sidebar_border: Color32::from_rgb(232, 232, 237),
+                tab_bar: Color32::from_rgb(246, 246, 248),
                 tab_active: Color32::from_rgb(255, 255, 255),
+                chrome_surface: Color32::from_rgb(252, 252, 254),
+                chrome_hover: Color32::from_rgb(236, 236, 241),
+                chrome_active: Color32::from_rgb(230, 230, 236),
+                chrome_border: Color32::from_rgb(224, 224, 231),
                 hover: Color32::from_rgb(241, 240, 255),
                 active_bg: Color32::from_rgb(224, 223, 255),
                 active_fg: Color32::from_rgb(3, 0, 100),
                 accent: Color32::from_rgb(105, 101, 219),
-                text: Color32::from_rgb(27, 27, 31),
-                text_muted: Color32::from_rgb(122, 122, 136),
+                text: Color32::from_rgb(24, 24, 28),
+                text_secondary: Color32::from_rgb(92, 92, 104),
+                text_muted: Color32::from_rgb(134, 134, 146),
                 divider: Color32::from_rgb(228, 228, 234),
                 danger: Color32::from_rgb(224, 49, 49),
                 selection: Color32::from_rgb(105, 101, 219),
@@ -109,8 +125,6 @@ impl Palette {
 }
 
 /// Applies Excalidraw's exact dark-mode filter: CSS `invert(93%) hue-rotate(180deg)`.
-/// This makes dark ink (#1e1e1e) render as soft crisp white (#d3d3d3), #ffffff as #121212,
-/// and preserves hue on colored strokes and pastel fills!
 pub fn apply_dark_filter(c: Color32) -> Color32 {
     if c.a() == 0 {
         return c;
@@ -122,10 +136,6 @@ pub fn apply_dark_filter(c: Color32) -> Color32 {
     let r = inv(c.r());
     let g = inv(c.g());
     let b = inv(c.b());
-    // W3C Filter Effects Level 1 hue-rotate(180deg) matrix (cos = -1, sin = 0):
-    // [ -0.574,  1.430,  0.144 ]
-    // [  0.426,  0.430,  0.144 ]
-    // [  0.426,  1.430, -0.856 ]
     let nr = (-0.574 * r + 1.430 * g + 0.144 * b).clamp(0.0, 1.0);
     let ng = (0.426 * r + 0.430 * g + 0.144 * b).clamp(0.0, 1.0);
     let nb = (0.426 * r + 1.430 * g - 0.856 * b).clamp(0.0, 1.0);
@@ -175,27 +185,33 @@ pub fn excalifont_family() -> FontFamily {
     FontFamily::Name("Excalifont".into())
 }
 
-/// Maps Excalidraw's numeric `fontFamily` (1=Virgil, 2=Helvetica, 3=Cascadia, 5=Excalifont, 6=Nunito, 7=Lilita, 8=ComicShanns)
-/// to our registered egui `FontFamily`.
+/// Maps Excalidraw's numeric `fontFamily` to our registered egui `FontFamily`.
 pub fn element_font_family(font_family_id: i64) -> FontFamily {
     match font_family_id {
         2 | 6 => FontFamily::Proportional,
         3 | 8 => FontFamily::Monospace,
-        _ => excalifont_family(), // 1 (Virgil), 5 (Excalifont), default -> Excalifont!
+        _ => excalifont_family(),
     }
 }
 
 pub fn install_fonts(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
+        "Inter".to_owned(),
+        FontData::from_static(INTER_BYTES).into(),
+    );
+    fonts.font_data.insert(
         "Excalifont".to_owned(),
         FontData::from_static(EXCALIFONT_BYTES).into(),
     );
+    // Use crisp Inter as primary UI font (with egui's built-in fonts as fallback for symbols).
+    if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
+        prop.insert(0, "Inter".to_owned());
+    }
     fonts.families.insert(
         excalifont_family(),
-        vec!["Excalifont".to_owned(), "Ubuntu-Light".to_owned()],
+        vec!["Excalifont".to_owned(), "Inter".to_owned()],
     );
-    // Keep proportional crisp for UI chrome, with Excalifont available for canvas text.
     ctx.set_fonts(fonts);
 }
 
@@ -230,36 +246,32 @@ pub fn apply_visuals(ctx: &Context, dark: bool) {
         color: pal.shadow,
     };
     v.extreme_bg_color = pal.canvas;
-    v.faint_bg_color = pal.island;
+    v.faint_bg_color = pal.chrome_surface;
     v.override_text_color = Some(pal.text);
-    v.selection.bg_fill = pal.active_bg;
-    v.selection.stroke = Stroke::new(1.0, pal.accent);
+    v.selection.bg_fill = pal.chrome_active;
+    v.selection.stroke = Stroke::new(1.0, pal.chrome_border);
 
-    v.widgets.noninteractive.bg_fill = pal.island;
-    v.widgets.noninteractive.weak_bg_fill = pal.island;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.island_border);
+    v.widgets.noninteractive.bg_fill = pal.chrome_surface;
+    v.widgets.noninteractive.weak_bg_fill = pal.chrome_surface;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.chrome_border);
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, pal.text);
 
-    v.widgets.inactive.bg_fill = if dark {
-        Color32::from_rgb(44, 44, 52)
-    } else {
-        Color32::from_rgb(242, 242, 247)
-    };
+    v.widgets.inactive.bg_fill = pal.chrome_surface;
     v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     v.widgets.inactive.bg_stroke = Stroke::NONE;
     v.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.text);
     v.widgets.inactive.corner_radius = CornerRadius::same(6);
 
-    v.widgets.hovered.bg_fill = pal.hover;
-    v.widgets.hovered.weak_bg_fill = pal.hover;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.island_border);
+    v.widgets.hovered.bg_fill = pal.chrome_hover;
+    v.widgets.hovered.weak_bg_fill = pal.chrome_hover;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.chrome_border);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0, pal.text);
     v.widgets.hovered.corner_radius = CornerRadius::same(6);
 
-    v.widgets.active.bg_fill = pal.active_bg;
-    v.widgets.active.weak_bg_fill = pal.active_bg;
-    v.widgets.active.bg_stroke = Stroke::new(1.0, pal.accent);
-    v.widgets.active.fg_stroke = Stroke::new(1.0, pal.active_fg);
+    v.widgets.active.bg_fill = pal.chrome_active;
+    v.widgets.active.weak_bg_fill = pal.chrome_active;
+    v.widgets.active.bg_stroke = Stroke::new(1.0, pal.chrome_border);
+    v.widgets.active.fg_stroke = Stroke::new(1.0, pal.text);
     v.widgets.active.corner_radius = CornerRadius::same(6);
 
     ctx.set_visuals(v);

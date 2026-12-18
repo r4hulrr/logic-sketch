@@ -7,21 +7,9 @@ impl App {
         if self.zen_mode {
             return;
         }
-        let strip_bg = if pal.dark {
-            Color32::from_rgb(13, 13, 16)
-        } else {
-            Color32::from_rgb(236, 236, 242)
-        };
-        let active_tab_bg = pal.canvas; // Merges 100% seamlessly into the canvas below!
-        let hover_tab_bg = if pal.dark {
-            Color32::from_rgb(26, 26, 33)
-        } else {
-            Color32::from_rgb(245, 245, 250)
-        };
-
         TopBottomPanel::top("tabs-bar")
-            .exact_height(38.0)
-            .frame(Frame::new().fill(strip_bg).inner_margin(Margin::ZERO))
+            .exact_height(42.0)
+            .frame(Frame::new().fill(pal.tab_bar).inner_margin(Margin::ZERO))
             .show(ctx, |ui| {
                 if !enabled {
                     ui.disable();
@@ -29,54 +17,172 @@ impl App {
                 let bar = ui.available_rect_before_wrap();
                 let p = ui.painter();
 
-                // Crisp full-width bottom hairline (active tab paints seamlessly over it!)
-                p.line_segment(
-                    [pos2(bar.left(), bar.bottom() - 0.5), pos2(bar.right(), bar.bottom() - 0.5)],
-                    Stroke::new(1.0, pal.sidebar_border),
-                );
-
                 let mut switch = None;
                 let mut close = None;
                 let mut close_others = None;
                 let mut save_tab = None;
                 let mut add = false;
 
-                let mut cursor_x = bar.left() + 8.0;
+                let mut cursor_x = bar.left() + 10.0;
 
-                // When Projects sidebar is collapsed, show a sleek reopen toggle on the far left
+                // When Projects sidebar is collapsed, show bold brand mark (separated cleanly) + utility icons
                 if !self.side {
-                    let srect = Rect::from_min_size(pos2(cursor_x, bar.top() + 5.0), vec2(28.0, 28.0));
+                    let mark_r = Rect::from_min_size(pos2(cursor_x + 2.0, bar.top() + 7.0), vec2(24.0, 28.0));
+                    icons::brand_logo(p, mark_r.center(), self.logo_style, pal.text, pal.tab_bar);
+                    cursor_x = mark_r.right() + 14.0;
+
+                    let srect = Rect::from_min_size(pos2(cursor_x, bar.top() + 7.0), vec2(28.0, 28.0));
                     let sresp = ui.interact(srect, Id::new("tab-reopen-sidebar"), Sense::click());
                     if sresp.hovered() {
-                        p.rect_filled(srect, 6.0, pal.hover);
+                        p.rect_filled(srect, 6.0, pal.chrome_hover);
                     }
-                    icons::icon(p, srect.center(), "side", pal.text_muted);
-                    if sresp.on_hover_text("Show Projects sidebar (Ctrl+B)").clicked() {
+                    icons::icon(
+                        p,
+                        srect.center(),
+                        "side",
+                        if sresp.hovered() { pal.text } else { pal.text_secondary },
+                    );
+                    if sresp.on_hover_text("Show sidebar (Ctrl+B)").clicked() {
                         self.action(ctx, "side");
                     }
-                    cursor_x = srect.right() + 8.0;
+                    cursor_x = srect.right() + 4.0;
+
+                    let qrect = Rect::from_min_size(pos2(cursor_x, bar.top() + 7.0), vec2(28.0, 28.0));
+                    let qresp = ui.interact(qrect, Id::new("tab-quick-search"), Sense::click());
+                    if qresp.hovered() || self.command_palette.is_some() {
+                        p.rect_filled(qrect, 6.0, pal.chrome_hover);
+                    }
+                    draw_search_icon(
+                        p,
+                        qrect.center(),
+                        if qresp.hovered() || self.command_palette.is_some() {
+                            pal.text
+                        } else {
+                            pal.text_secondary
+                        },
+                    );
+                    if qresp.on_hover_text("Search drawings, components & commands (Ctrl+/)").clicked() {
+                        if self.command_palette.is_some() {
+                            self.command_palette = None;
+                        } else {
+                            self.command_palette = Some(String::new());
+                        }
+                    }
+                    cursor_x = qrect.right() + 14.0;
                 }
 
-                // Right-side status / Save button
+                // Far-right sleek unified monochrome window controls (Windows & Linux — zero double titlebars!)
+                let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                let btn_h = bar.height();
+
+                // Close button (×)
+                let close_r = Rect::from_min_size(pos2(bar.right() - 44.0, bar.top()), vec2(44.0, btn_h));
+                let close_resp = ui.interact(close_r, Id::new("win-close"), Sense::click());
+                if close_resp.hovered() {
+                    p.rect_filled(close_r, 0.0, Color32::from_rgb(214, 54, 54));
+                }
+                let cc = close_r.center();
+                let close_stroke = Stroke::new(
+                    1.3,
+                    if close_resp.hovered() { Color32::WHITE } else { pal.text_secondary },
+                );
+                p.line_segment([cc + vec2(-4.5, -4.5), cc + vec2(4.5, 4.5)], close_stroke);
+                p.line_segment([cc + vec2(4.5, -4.5), cc + vec2(-4.5, 4.5)], close_stroke);
+                if close_resp.on_hover_text("Close").clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+
+                // Maximize / Restore button (□ / ❐)
+                let max_r = Rect::from_min_size(pos2(close_r.left() - 40.0, bar.top()), vec2(40.0, btn_h));
+                let max_resp = ui.interact(max_r, Id::new("win-max"), Sense::click());
+                if max_resp.hovered() {
+                    p.rect_filled(max_r, 0.0, pal.chrome_hover);
+                }
+                let mc = max_r.center();
+                let max_stroke = Stroke::new(
+                    1.2,
+                    if max_resp.hovered() { pal.text } else { pal.text_secondary },
+                );
+                if is_maximized {
+                    p.rect_stroke(
+                        Rect::from_center_size(mc + vec2(-1.2, 1.2), vec2(8.0, 8.0)),
+                        1.0,
+                        max_stroke,
+                        StrokeKind::Middle,
+                    );
+                    p.add(Shape::line(
+                        vec![
+                            mc + vec2(-2.0, -3.0),
+                            mc + vec2(-2.0, -5.0),
+                            mc + vec2(5.2, -5.0),
+                            mc + vec2(5.2, 2.0),
+                            mc + vec2(3.0, 2.0),
+                        ],
+                        max_stroke,
+                    ));
+                } else {
+                    p.rect_stroke(
+                        Rect::from_center_size(mc, vec2(9.0, 9.0)),
+                        1.2,
+                        max_stroke,
+                        StrokeKind::Middle,
+                    );
+                }
+                if max_resp
+                    .on_hover_text(if is_maximized { "Restore" } else { "Maximize" })
+                    .clicked()
+                {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
+                }
+
+                // Minimize button (—)
+                let min_r = Rect::from_min_size(pos2(max_r.left() - 40.0, bar.top()), vec2(40.0, btn_h));
+                let min_resp = ui.interact(min_r, Id::new("win-min"), Sense::click());
+                if min_resp.hovered() {
+                    p.rect_filled(min_r, 0.0, pal.chrome_hover);
+                }
+                let nc = min_r.center();
+                let min_stroke = Stroke::new(
+                    1.3,
+                    if min_resp.hovered() { pal.text } else { pal.text_secondary },
+                );
+                p.line_segment([nc + vec2(-5.0, 0.5), nc + vec2(5.0, 0.5)], min_stroke);
+                if min_resp.on_hover_text("Minimize").clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+
+                // Whisper-thin divider before Save status
+                p.line_segment(
+                    [
+                        pos2(min_r.left() - 4.0, bar.top() + 12.0),
+                        pos2(min_r.left() - 4.0, bar.bottom() - 12.0),
+                    ],
+                    Stroke::new(1.0, pal.chrome_border),
+                );
+                let controls_left = min_r.left() - 10.0;
+
+                // Subtle monochrome Save pill / Saved indicator
                 let right_edge = {
                     let t = &self.tabs[self.active];
                     if t.dirty {
                         let save_rect = Rect::from_min_size(
-                            pos2(bar.right() - 64.0, bar.top() + 6.0),
-                            vec2(54.0, 26.0),
+                            pos2(controls_left - 56.0, bar.center().y - 13.0),
+                            vec2(52.0, 26.0),
                         );
                         let sresp = ui.interact(save_rect, Id::new("tab-save-btn"), Sense::click());
-                        p.rect_filled(
+                        p.rect(
                             save_rect,
-                            6.0,
-                            if sresp.hovered() { pal.accent } else { pal.active_bg },
+                            7.0,
+                            if sresp.hovered() { pal.chrome_active } else { pal.chrome_surface },
+                            Stroke::new(1.0, pal.chrome_border),
+                            StrokeKind::Inside,
                         );
                         p.text(
                             save_rect.center(),
                             Align2::CENTER_CENTER,
                             "Save",
                             FontId::proportional(12.0),
-                            if sresp.hovered() { Color32::from_rgb(18, 18, 22) } else { pal.active_fg },
+                            pal.text,
                         );
                         if sresp.on_hover_text("Save (Ctrl+S)").clicked() {
                             save_tab = Some(self.active);
@@ -84,146 +190,113 @@ impl App {
                         save_rect.left() - 10.0
                     } else if t.path.is_some() {
                         p.text(
-                            pos2(bar.right() - 12.0, bar.center().y),
+                            pos2(controls_left - 6.0, bar.center().y),
                             Align2::RIGHT_CENTER,
                             "Saved",
                             FontId::proportional(11.5),
                             pal.text_muted,
                         );
-                        bar.right() - 56.0
+                        controls_left - 50.0
                     } else {
-                        bar.right() - 12.0
+                        controls_left - 6.0
                     }
                 };
 
-                // Modern connected Chrome/IDE tabs positioned cleanly with ZERO vertical clipping!
+                // Antigravity-style borderless tabs: NO box & NO close cross at rest;
+                // translucent soft pill + close (×) appear ONLY on hover!
                 let tab_count = self.tabs.len().max(1);
                 let avail_w = (right_edge - cursor_x - 36.0).max(90.0);
-                let tab_w = (avail_w / tab_count as f32).clamp(96.0, 196.0);
-                let tab_top = bar.top() + 5.0;
-                let tab_bottom = bar.bottom();
+                let max_tab_w = (avail_w / tab_count as f32).clamp(84.0, 196.0);
+                let tab_top = (bar.center().y - 13.0).round();
+                let tab_bottom = tab_top + 26.0;
                 let hover_pos = ui.input(|inp| inp.pointer.hover_pos());
+                let hover_pill = if pal.dark {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+                } else {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 14)
+                };
+                let close_hover_pill = if pal.dark {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 28)
+                } else {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 22)
+                };
 
                 for (i, t) in self.tabs.iter().enumerate() {
                     if cursor_x + 48.0 > right_edge - 34.0 {
                         break;
                     }
-                    let w = tab_w.min((right_edge - 36.0 - cursor_x).max(48.0));
-                    let rect = Rect::from_min_max(pos2(cursor_x, tab_top), pos2(cursor_x + w, tab_bottom));
                     let is_active = i == self.active;
+                    let title_col_base = if is_active {
+                        pal.text
+                    } else {
+                        pal.text_secondary
+                    };
+                    let galley = p.layout_no_wrap(
+                        t.label.clone(),
+                        FontId::proportional(13.0),
+                        title_col_base,
+                    );
+                    // Tight natural width around the title (with room for hover ×)
+                    let natural_w = (galley.size().x + 38.0).clamp(72.0, max_tab_w).ceil();
+                    let w = natural_w.min((right_edge - 36.0 - cursor_x).max(48.0));
+                    let rect = Rect::from_min_max(
+                        pos2(cursor_x.round(), tab_top),
+                        pos2((cursor_x + w).round(), tab_bottom),
+                    );
                     let resp = ui.interact(rect, Id::new(("top-tab", i)), Sense::click());
 
                     let close_rect = Rect::from_center_size(
-                        pos2(rect.right() - 16.0, rect.center().y),
+                        pos2(rect.right() - 13.0, rect.center().y),
                         vec2(18.0, 18.0),
                     );
                     let over_close = hover_pos.is_some_and(|hp| close_rect.contains(hp));
 
-                    let top_rounding = CornerRadius {
-                        nw: 8,
-                        ne: 8,
-                        sw: 0,
-                        se: 0,
-                    };
-
-                    if is_active {
-                        // Seamless elevated tab connected directly into the canvas below!
-                        let fill_rect = Rect::from_min_max(
-                            rect.min,
-                            pos2(rect.right(), rect.bottom() + 1.0),
-                        );
-                        p.rect_filled(fill_rect, top_rounding, active_tab_bg);
-                        let border = Stroke::new(1.0, pal.sidebar_border);
-                        p.line_segment(
-                            [pos2(rect.left() + 0.5, rect.top() + 8.0), pos2(rect.left() + 0.5, rect.bottom())],
-                            border,
-                        );
-                        p.line_segment(
-                            [pos2(rect.right() - 0.5, rect.top() + 8.0), pos2(rect.right() - 0.5, rect.bottom())],
-                            border,
-                        );
-                        // Crisp 2px lavender top accent bar
-                        p.rect_filled(
-                            Rect::from_min_size(
-                                pos2(rect.left() + 8.0, rect.top()),
-                                vec2((rect.width() - 16.0).max(8.0), 2.0),
-                            ),
-                            1.0,
-                            pal.accent,
-                        );
-                    } else {
-                        if resp.hovered() {
-                            let hrect = Rect::from_min_max(
-                                pos2(rect.left() + 2.0, rect.top() + 2.0),
-                                pos2(rect.right() - 2.0, rect.bottom() - 4.0),
-                            );
-                            p.rect_filled(hrect, 6.0, hover_tab_bg);
-                        }
-                        if i + 1 < tab_count && i + 1 != self.active {
-                            p.line_segment(
-                                [
-                                    pos2(rect.right(), rect.top() + 8.0),
-                                    pos2(rect.right(), rect.bottom() - 8.0),
-                                ],
-                                Stroke::new(1.0, pal.divider.gamma_multiply(0.7)),
-                            );
-                        }
+                    // Translucent soft hover pill ONLY when hovered — completely clean at rest!
+                    if resp.hovered() {
+                        p.rect_filled(rect, 7.0, hover_pill);
                     }
 
-                    // Crisp small sketch page icon
-                    let ic = pos2(rect.left() + 16.0, rect.center().y);
-                    let ic_col = if is_active { pal.accent } else { pal.text_muted };
-                    p.rect_stroke(
-                        Rect::from_center_size(ic, vec2(9.0, 11.0)),
-                        1.5,
-                        Stroke::new(1.15, ic_col),
-                        StrokeKind::Middle,
-                    );
-
-                    // Tab label (perfectly vertically centered & clipped cleanly)
-                    let title_col = if is_active {
+                    let title_col = if is_active || resp.hovered() {
                         pal.text
-                    } else if resp.hovered() {
-                        pal.text.gamma_multiply(0.92)
                     } else {
-                        pal.text_muted
+                        pal.text_secondary
                     };
-                    let title_x = rect.left() + 28.0;
+                    let title_x = (rect.left() + 10.0).round();
                     let galley = p.layout_no_wrap(
                         t.label.clone(),
-                        FontId::proportional(12.5),
+                        FontId::proportional(13.0),
                         title_col,
                     );
                     let clip_p = p.with_clip_rect(Rect::from_min_max(
                         pos2(title_x, rect.top()),
-                        pos2(rect.right() - 28.0, rect.bottom()),
+                        pos2(rect.right() - 24.0, rect.bottom()),
                     ));
                     clip_p.galley(
-                        pos2(title_x, rect.center().y - galley.size().y * 0.5),
+                        pos2(title_x, (rect.center().y - galley.size().y * 0.5).round()),
                         galley,
                         title_col,
                     );
 
-                    // Dirty dot OR Close (×) button
-                    if t.dirty && !resp.hovered() {
-                        p.circle_filled(close_rect.center(), 3.2, pal.accent);
-                    } else if is_active || resp.hovered() {
+                    // Close (×) ONLY appears while hovered! (Unsaved dot shows gently at rest if dirty)
+                    if resp.hovered() {
                         if over_close {
-                            p.rect_filled(close_rect, 4.0, pal.hover);
+                            p.rect_filled(close_rect, 4.0, close_hover_pill);
                         }
                         p.text(
                             close_rect.center(),
                             Align2::CENTER_CENTER,
                             "×",
-                            FontId::proportional(13.5),
-                            if over_close { pal.text } else { pal.text_muted },
+                            FontId::proportional(13.0),
+                            if over_close { pal.text } else { pal.text_secondary },
                         );
+                    } else if t.dirty {
+                        p.circle_filled(close_rect.center(), 2.5, pal.text_muted);
                     }
 
                     if resp.middle_clicked() {
                         close = Some(i);
                     } else if resp.clicked() {
-                        if over_close && (is_active || resp.hovered()) {
+                        if over_close && resp.hovered() {
                             close = Some(i);
                         } else {
                             switch = Some(i);
@@ -246,39 +319,45 @@ impl App {
                         }
                     });
 
-                    cursor_x += w;
+                    cursor_x += w + 4.0;
                 }
 
-                // Clean '+' new-tab button right after the last tab
+                // Minimal '+' new-tab button right after the tabs
                 let plus_rect = Rect::from_min_size(
-                    pos2(cursor_x + 6.0, bar.top() + 6.0),
+                    pos2(cursor_x + 2.0, bar.center().y - 13.0),
                     vec2(26.0, 26.0),
                 );
                 let presp = ui.interact(plus_rect, Id::new("tab-new-btn"), Sense::click());
                 if presp.hovered() {
-                    p.rect_filled(plus_rect, 6.0, pal.hover);
+                    p.rect_filled(plus_rect, 6.0, pal.chrome_hover);
                 }
                 p.text(
                     plus_rect.center(),
                     Align2::CENTER_CENTER,
                     "+",
-                    FontId::proportional(16.0),
+                    FontId::proportional(15.5),
                     if presp.hovered() { pal.text } else { pal.text_muted },
                 );
-                if presp.on_hover_text("New drawing tab (Ctrl+N)").clicked() {
+                if presp.on_hover_text("New drawing (Ctrl+N)").clicked() {
                     add = true;
                 }
 
-                // Double-click empty strip space to open a new tab
-                let empty_left = plus_rect.right() + 4.0;
+                // Empty titlebar space: drag to move window, double-click to maximize/restore!
+                let empty_left = plus_rect.right() + 6.0;
                 if right_edge > empty_left + 12.0 {
                     let empty_rect = Rect::from_min_max(
                         pos2(empty_left, bar.top()),
                         pos2(right_edge, bar.bottom()),
                     );
-                    let eresp = ui.interact(empty_rect, Id::new("tab-empty-strip"), Sense::click());
-                    if eresp.double_clicked() {
-                        add = true;
+                    let eresp = ui.interact(
+                        empty_rect,
+                        Id::new("tab-empty-strip"),
+                        Sense::click_and_drag(),
+                    );
+                    if eresp.drag_started_by(PointerButton::Primary) {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    } else if eresp.double_clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
                     }
                 }
 
@@ -323,55 +402,136 @@ impl App {
         }
         SidePanel::left("projects-sidebar")
             .resizable(true)
-            .default_width(260.0)
-            .width_range(200.0..=420.0)
+            .default_width(244.0)
+            .width_range(196.0..=380.0)
             .frame(
                 Frame::new()
                     .fill(pal.sidebar)
-                    .stroke(Stroke::new(1.0, pal.sidebar_border))
-                    .inner_margin(Margin::symmetric(12, 12)),
+                    .inner_margin(Margin {
+                        left: 10,
+                        right: 10,
+                        top: 7,
+                        bottom: 10,
+                    }),
             )
             .show(ctx, |ui| {
                 if !enabled && self.sidebar_rename.is_none() {
                     ui.disable();
                 }
+
+                // 1. Top Antigravity-style utility row (aligned with top tab bar; draggable to move window!)
+                let top_h = 30.0;
+                let (top_rect, top_resp) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), top_h), Sense::click_and_drag());
+                let p = ui.painter();
+
+                // Bold solid brand mark on far left (clearly separated from utility buttons)
+                let logo_r = Rect::from_min_size(pos2(top_rect.left() + 4.0, top_rect.top() + 1.0), vec2(24.0, 28.0));
+                icons::brand_logo(p, logo_r.center(), self.logo_style, pal.text, pal.sidebar);
+
+                // Sidebar collapse icon [◫]
+                let side_r = Rect::from_min_size(pos2(logo_r.right() + 14.0, top_rect.top() + 1.0), vec2(28.0, 28.0));
+                let side_resp = ui.interact(side_r, Id::new("side-collapse-btn"), Sense::click());
+                if side_resp.hovered() {
+                    p.rect_filled(side_r, 6.0, pal.chrome_hover);
+                }
+                icons::icon(
+                    p,
+                    side_r.center(),
+                    "side",
+                    if side_resp.hovered() { pal.text } else { pal.text_secondary },
+                );
+                if side_resp.on_hover_text("Hide sidebar (Ctrl+B)").clicked() {
+                    self.action(ctx, "side");
+                }
+
+                // Quick search / command palette icon [🔍] (toggles cleanly)
+                let search_r = Rect::from_min_size(pos2(side_r.right() + 4.0, top_rect.top() + 1.0), vec2(28.0, 28.0));
+                let search_resp = ui.interact(search_r, Id::new("side-search-btn"), Sense::click());
+                if search_resp.hovered() || self.command_palette.is_some() {
+                    p.rect_filled(search_r, 6.0, pal.chrome_hover);
+                }
+                draw_search_icon(
+                    p,
+                    search_r.center(),
+                    if search_resp.hovered() || self.command_palette.is_some() {
+                        pal.text
+                    } else {
+                        pal.text_secondary
+                    },
+                );
+                if search_resp
+                    .on_hover_text("Search drawings, components & commands (Ctrl+/)")
+                    .clicked()
+                {
+                    if self.command_palette.is_some() {
+                        self.command_palette = None;
+                    } else {
+                        self.command_palette = Some(String::new());
+                    }
+                }
+
+                if top_resp.drag_started_by(PointerButton::Primary) {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+
+                ui.add_space(10.0);
+
+                // 2. Primary Antigravity-style left-aligned "+ New Drawing" card button
+                if sidebar_primary_button(ui, "New Drawing", pal).clicked() {
+                    self.action(ctx, "new");
+                }
+                ui.add_space(4.0);
+
+                // 3. Compact monochrome nav items (exact Antigravity rhythm)
+                if sidebar_nav_row(ui, "folder", "Open Folder", false, pal).clicked() {
+                    self.action(ctx, "folder");
+                }
+                if sidebar_nav_row(ui, "library", "Component Packs", self.library.open, pal).clicked() {
+                    self.action(ctx, "library");
+                }
+
+                ui.add_space(16.0);
+
+                // 4. Subtle muted "Projects" section header with monochrome quick icons
                 ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                    icons::icon(ui.painter(), r.center(), "mark", pal.accent);
-                    ui.label(RichText::new("Projects").strong().size(15.0).color(pal.text));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Projects").size(11.5).color(pal.text_muted));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(Button::new(RichText::new("×").size(15.0).color(pal.text_muted)).frame(false))
-                            .on_hover_text("Hide sidebar (Ctrl+B)")
-                            .clicked()
-                        {
-                            self.action(ctx, "side");
+                        let (pr, presp) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
+                        if presp.hovered() {
+                            ui.painter().rect_filled(pr, 5.0, pal.chrome_hover);
                         }
-                        if ui
-                            .add(Button::new(RichText::new("↻").size(14.0).color(pal.text_muted)).frame(false))
-                            .on_hover_text("Refresh project folders")
-                            .clicked()
-                        {
+                        ui.painter().text(
+                            pr.center(),
+                            Align2::CENTER_CENTER,
+                            "+",
+                            FontId::proportional(14.0),
+                            if presp.hovered() { pal.text } else { pal.text_muted },
+                        );
+                        if presp.on_hover_text("Add project folder (Ctrl+Shift+O)").clicked() {
+                            self.action(ctx, "folder");
+                        }
+
+                        let (rr, rresp) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
+                        if rresp.hovered() {
+                            ui.painter().rect_filled(rr, 5.0, pal.chrome_hover);
+                        }
+                        ui.painter().text(
+                            rr.center(),
+                            Align2::CENTER_CENTER,
+                            "↻",
+                            FontId::proportional(12.5),
+                            if rresp.hovered() { pal.text } else { pal.text_muted },
+                        );
+                        if rresp.on_hover_text("Refresh folders").clicked() {
                             for p in &mut self.projects {
                                 p.refresh();
                             }
                         }
                     });
                 });
-                ui.add_space(10.0);
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 34.0],
-                        Button::new(RichText::new("+   Open project folder").size(13.0))
-                            .fill(pal.island)
-                            .stroke(Stroke::new(1.0, pal.island_border))
-                            .corner_radius(8.0),
-                    )
-                    .clicked()
-                {
-                    self.action(ctx, "folder");
-                }
-                ui.add_space(10.0);
+                ui.add_space(4.0);
 
                 let active_path = self.tabs[self.active].path.clone();
                 let mut open_path = None;
@@ -384,16 +544,23 @@ impl App {
                 let mut remove_idx = None;
                 let mut changed = false;
 
+                // Reserve 38px at bottom for pinned Settings row
+                let scroll_h = (ui.available_height() - 40.0).max(80.0);
                 ScrollArea::vertical()
                     .id_salt("projects-tree")
+                    .max_height(scroll_h)
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         if self.projects.is_empty() {
-                            ui.add_space(12.0);
-                            ui.label(
-                                RichText::new("Open a folder to organize and switch between .excalidraw diagrams across projects.\n\nRight-click any project or drawing to rename, duplicate, or delete.")
-                                    .size(12.5)
-                                    .color(pal.text_muted),
-                            );
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new("No folders added yet.\nClick Open Folder to organize diagrams.")
+                                        .size(12.0)
+                                        .color(pal.text_muted),
+                                );
+                            });
                         } else {
                             for (i, p) in self.projects.iter_mut().enumerate() {
                                 let (act, tog) = p.ui(
@@ -418,42 +585,32 @@ impl App {
                                     ProjectAction::Remove => remove_idx = Some(i),
                                     ProjectAction::None => {}
                                 }
-                                ui.add_space(4.0);
                             }
                         }
 
                         if self.tabs.len() > 1 {
-                            ui.add_space(14.0);
-                            ui.separator();
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new("OPEN TABS")
-                                    .size(11.0)
-                                    .strong()
-                                    .color(pal.text_muted),
-                            );
-                            ui.add_space(6.0);
-                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.add_space(16.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new("Open Drawings")
+                                        .size(11.5)
+                                        .color(pal.text_muted),
+                                );
+                            });
+                            ui.add_space(4.0);
                             let mut pick_tab = None;
                             for (i, tab) in self.tabs.iter().enumerate() {
                                 let is_cur = i == self.active;
                                 let (rect, resp) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 32.0),
+                                    vec2(ui.available_width(), 30.0),
                                     Sense::click(),
                                 );
                                 let p = ui.painter();
                                 if is_cur {
-                                    p.rect_filled(rect, 7.0, pal.active_bg);
-                                    p.rect_filled(
-                                        Rect::from_min_size(
-                                            pos2(rect.left() + 2.0, rect.top() + 7.0),
-                                            vec2(3.0, rect.height() - 14.0),
-                                        ),
-                                        2.0,
-                                        pal.accent,
-                                    );
+                                    p.rect_filled(rect, 7.0, pal.chrome_active);
                                 } else if resp.hovered() {
-                                    p.rect_filled(rect, 7.0, pal.hover);
+                                    p.rect_filled(rect, 7.0, pal.chrome_hover);
                                 }
                                 let txt = format!(
                                     "{}{}",
@@ -461,11 +618,15 @@ impl App {
                                     tab.label
                                 );
                                 p.text(
-                                    pos2(rect.left() + 14.0, rect.center().y),
+                                    pos2(rect.left() + 10.0, rect.center().y),
                                     Align2::LEFT_CENTER,
                                     txt,
                                     FontId::proportional(13.0),
-                                    if is_cur { pal.active_fg } else { pal.text },
+                                    if is_cur || resp.hovered() {
+                                        pal.text
+                                    } else {
+                                        pal.text_secondary
+                                    },
                                 );
                                 if resp.clicked() {
                                     pick_tab = Some(i);
@@ -476,6 +637,140 @@ impl App {
                             }
                         }
                     });
+
+                // 5. Bottom-pinned Antigravity-style "Settings" footer row
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    let sresp = sidebar_nav_row(ui, "settings", "Settings", self.settings_open, pal);
+                    if sresp.clicked() {
+                        self.settings_open = !self.settings_open;
+                    }
+                    if self.settings_open {
+                        let pop_pos = pos2(sresp.rect.left(), sresp.rect.top() - 224.0);
+                        Area::new(Id::new("sidebar-settings-popover"))
+                            .fixed_pos(pop_pos)
+                            .order(Order::Tooltip)
+                            .show(ctx, |ui| {
+                                Frame::new()
+                                    .fill(pal.island)
+                                    .stroke(Stroke::new(1.0, pal.chrome_border))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .shadow(Shadow {
+                                        offset: [0, 6],
+                                        blur: 18,
+                                        spread: 0,
+                                        color: pal.shadow,
+                                    })
+                                    .inner_margin(Margin::same(8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(214.0);
+                                        if menu_row(
+                                            ui,
+                                            if self.dark_mode {
+                                                "Switch to Light theme"
+                                            } else {
+                                                "Switch to Dark theme"
+                                            },
+                                            "",
+                                            pal,
+                                        ) {
+                                            self.action(ctx, "theme");
+                                            self.settings_open = false;
+                                        }
+                                        if menu_row(
+                                            ui,
+                                            if self.editor.grid { "✓  Show grid" } else { "Show grid" },
+                                            "Ctrl+'",
+                                            pal,
+                                        ) {
+                                            self.action(ctx, "grid");
+                                        }
+                                        if menu_row(
+                                            ui,
+                                            if self.editor.snap_to_objects {
+                                                "✓  Snap to objects"
+                                            } else {
+                                                "Snap to objects"
+                                            },
+                                            "",
+                                            pal,
+                                        ) {
+                                            self.action(ctx, "snap");
+                                        }
+                                        if menu_row(ui, "Zen mode", "Alt+Z", pal) {
+                                            self.action(ctx, "zen");
+                                            self.settings_open = false;
+                                        }
+                                        ui.separator();
+                                        ui.add_space(2.0);
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(6.0);
+                                            ui.label(
+                                                RichText::new("Logo")
+                                                    .size(11.5)
+                                                    .color(pal.text_muted),
+                                            );
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                for idx in (0u8..4).rev() {
+                                                    let active = self.logo_style % 4 == idx;
+                                                    let (lr, lresp) = ui.allocate_exact_size(
+                                                        vec2(28.0, 26.0),
+                                                        Sense::click(),
+                                                    );
+                                                    let bg = if active {
+                                                        pal.chrome_active
+                                                    } else if lresp.hovered() {
+                                                        pal.chrome_hover
+                                                    } else {
+                                                        Color32::TRANSPARENT
+                                                    };
+                                                    ui.painter().rect(
+                                                        lr,
+                                                        6.0,
+                                                        bg,
+                                                        if active {
+                                                            Stroke::new(1.0, pal.chrome_border)
+                                                        } else {
+                                                            Stroke::NONE
+                                                        },
+                                                        StrokeKind::Inside,
+                                                    );
+                                                    icons::brand_logo(
+                                                        ui.painter(),
+                                                        lr.center(),
+                                                        idx,
+                                                        pal.text,
+                                                        if bg == Color32::TRANSPARENT {
+                                                            pal.island
+                                                        } else {
+                                                            bg
+                                                        },
+                                                    );
+                                                    if lresp
+                                                        .on_hover_text(match idx {
+                                                            0 => "AND-Gate Pen",
+                                                            1 => "NAND Mark",
+                                                            2 => "Circuit L-Nib",
+                                                            _ => "Node Nib",
+                                                        })
+                                                        .clicked()
+                                                    {
+                                                        self.logo_style = idx;
+                                                        self.prefs();
+                                                    }
+                                                }
+                                            });
+                                        });
+                                        ui.add_space(2.0);
+                                        ui.separator();
+                                        if menu_row(ui, "Keyboard shortcuts", "?", pal) {
+                                            self.action(ctx, "help");
+                                            self.settings_open = false;
+                                        }
+                                    });
+                            });
+                    }
+                });
 
                 if let Some(i) = refresh_idx {
                     self.projects[i].refresh();
@@ -787,37 +1082,54 @@ impl App {
 
         // 3. TOP-RIGHT FLOATING LIBRARY BUTTON
         Area::new(Id::new("excali-library-btn"))
-            .fixed_pos(pos2(f.right() - 102.0, f.top() + 14.0))
+            .fixed_pos(pos2(f.right() - 104.0, f.top() + 14.0))
             .order(Order::Foreground)
             .show(ctx, |ui| {
                 if !enabled {
                     ui.disable();
                 }
                 pal.island_frame()
-                    .inner_margin(Margin::symmetric(8, 6))
+                    .inner_margin(Margin::symmetric(6, 4))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (r, resp) = ui.allocate_exact_size(vec2(72.0, 24.0), Sense::click());
-                            if self.library.open || resp.hovered() {
-                                ui.painter().rect_filled(
-                                    r.expand(4.0),
-                                    6.0,
-                                    if self.library.open { pal.active_bg } else { pal.hover },
-                                );
-                            }
-                            let fg = if self.library.open { pal.active_fg } else { pal.text };
-                            icons::icon(ui.painter(), pos2(r.left() + 10.0, r.center().y), "library", fg);
-                            ui.painter().text(
-                                pos2(r.left() + 24.0, r.center().y),
-                                Align2::LEFT_CENTER,
-                                "Library",
-                                FontId::proportional(12.5),
-                                fg,
+                        let (r, resp) = ui.allocate_exact_size(vec2(76.0, 28.0), Sense::click());
+                        if self.library.open || resp.hovered() {
+                            ui.painter().rect_filled(
+                                r,
+                                6.0,
+                                if self.library.open {
+                                    pal.chrome_active
+                                } else {
+                                    pal.hover
+                                },
                             );
-                            if resp.clicked() {
-                                self.action(ctx, "library");
-                            }
-                        });
+                        }
+                        let fg = if self.library.open || resp.hovered() {
+                            pal.text
+                        } else {
+                            pal.text_secondary
+                        };
+                        icons::icon(
+                            ui.painter(),
+                            pos2(r.left() + 14.0, r.center().y),
+                            "library",
+                            fg,
+                        );
+                        let galley = ui.painter().layout_no_wrap(
+                            "Library".to_owned(),
+                            FontId::proportional(13.0),
+                            fg,
+                        );
+                        ui.painter().galley(
+                            pos2(
+                                (r.left() + 28.0).round(),
+                                (r.center().y - galley.size().y * 0.5).round(),
+                            ),
+                            galley,
+                            fg,
+                        );
+                        if resp.clicked() {
+                            self.action(ctx, "library");
+                        }
                     });
             });
 
@@ -848,9 +1160,10 @@ impl App {
                 });
         }
 
-        // 5. BOTTOM-LEFT FLOATING ZOOM + UNDO/REDO PILLS — EXACT MATCH TO EXCALIDRAW!
+        // 5. BOTTOM-LEFT FLOATING ZOOM + UNDO/REDO PILLS — EXACT MATCH & PIXEL-ALIGNED!
+        let bottom_y = (f.bottom() - 50.0).round();
         Area::new(Id::new("excali-bottom-left"))
-            .fixed_pos(pos2(f.left() + 14.0, f.bottom() - 48.0))
+            .fixed_pos(pos2((f.left() + 14.0).round(), bottom_y))
             .order(Order::Foreground)
             .show(ctx, |ui| {
                 if !enabled {
@@ -859,42 +1172,80 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
 
-                    // Zoom pill: [ − ] [ 100% ] [ + ]
+                    // Zoom pill: [ − ] [ 100% ] [ + ]  (outer height = 28 + 6 + 2 = 36px)
                     pal.island_frame()
                         .inner_margin(Margin::symmetric(4, 3))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 2.0;
-                                if ui
-                                    .add_sized([28.0, 26.0], Button::new("−").frame(false))
-                                    .on_hover_text("Zoom out (Ctrl+-)")
-                                    .clicked()
-                                {
+
+                                let (r_out, resp_out) =
+                                    ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                                if resp_out.hovered() {
+                                    ui.painter().rect_filled(r_out, 6.0, pal.hover);
+                                }
+                                let fg_out = if resp_out.hovered() { pal.text } else { pal.text_secondary };
+                                ui.painter().line_segment(
+                                    [
+                                        r_out.center() + vec2(-4.5, 0.0),
+                                        r_out.center() + vec2(4.5, 0.0),
+                                    ],
+                                    Stroke::new(1.4, fg_out),
+                                );
+                                if resp_out.on_hover_text("Zoom out (Ctrl+-)").clicked() {
                                     self.action(ctx, "zoom_out");
                                 }
+
                                 let zoom_pct = format!("{:.0}%", self.tabs[self.active].zoom * 100.0);
-                                let z_resp = ui
-                                    .add_sized(
-                                        [46.0, 26.0],
-                                        Button::new(RichText::new(zoom_pct).size(12.0)).frame(false),
-                                    )
-                                    .on_hover_text("Click to reset 100% · Double-click to Fit (Shift+1)");
+                                let (r_pct, resp_pct) =
+                                    ui.allocate_exact_size(vec2(48.0, 28.0), Sense::click());
+                                if resp_pct.hovered() {
+                                    ui.painter().rect_filled(r_pct, 6.0, pal.hover);
+                                }
+                                let z_galley = ui.painter().layout_no_wrap(
+                                    zoom_pct,
+                                    FontId::proportional(12.5),
+                                    pal.text,
+                                );
+                                ui.painter().galley(
+                                    pos2(
+                                        (r_pct.center().x - z_galley.size().x * 0.5).round(),
+                                        (r_pct.center().y - z_galley.size().y * 0.5).round(),
+                                    ),
+                                    z_galley,
+                                    pal.text,
+                                );
+                                let z_resp = resp_pct.on_hover_text(
+                                    "Click to reset 100% · Double-click to Fit (Shift+1)",
+                                );
                                 if z_resp.double_clicked() {
                                     self.action(ctx, "fit");
                                 } else if z_resp.clicked() {
                                     self.action(ctx, "zoom_reset");
                                 }
-                                if ui
-                                    .add_sized([28.0, 26.0], Button::new("+").frame(false))
-                                    .on_hover_text("Zoom in (Ctrl++)")
-                                    .clicked()
-                                {
+
+                                let (r_in, resp_in) =
+                                    ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                                if resp_in.hovered() {
+                                    ui.painter().rect_filled(r_in, 6.0, pal.hover);
+                                }
+                                let fg_in = if resp_in.hovered() { pal.text } else { pal.text_secondary };
+                                let c = r_in.center();
+                                ui.painter().line_segment(
+                                    [c + vec2(-4.5, 0.0), c + vec2(4.5, 0.0)],
+                                    Stroke::new(1.4, fg_in),
+                                );
+                                ui.painter().line_segment(
+                                    [c + vec2(0.0, -4.5), c + vec2(0.0, 4.5)],
+                                    Stroke::new(1.4, fg_in),
+                                );
+                                if resp_in.on_hover_text("Zoom in (Ctrl++)").clicked() {
                                     self.action(ctx, "zoom_in");
                                 }
                             });
                         });
 
-                    // Undo / Redo pill: [ ↶ ] [ ↷ ]
+                    // Undo / Redo pill: [ ↶ ] [ ↷ ]  (identical 36px outer height!)
                     pal.island_frame()
                         .inner_margin(Margin::symmetric(4, 3))
                         .show(ui, |ui| {
@@ -902,51 +1253,83 @@ impl App {
                                 ui.spacing_mut().item_spacing.x = 2.0;
                                 let can_undo = !self.tabs[self.active].undo.is_empty();
                                 let can_redo = !self.tabs[self.active].redo.is_empty();
-                                ui.add_enabled_ui(can_undo, |ui| {
-                                    if icons::small_icon_button(ui, "undo", "Undo (Ctrl+Z)", false, pal)
-                                        .clicked()
-                                    {
-                                        self.action(ctx, "undo");
-                                    }
-                                });
-                                ui.add_enabled_ui(can_redo, |ui| {
-                                    if icons::small_icon_button(
-                                        ui,
-                                        "redo",
-                                        "Redo (Ctrl+Shift+Z)",
-                                        false,
-                                        pal,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.action(ctx, "redo");
-                                    }
-                                });
+
+                                let (ru, respu) = ui.allocate_exact_size(
+                                    vec2(30.0, 28.0),
+                                    if can_undo { Sense::click() } else { Sense::hover() },
+                                );
+                                if can_undo && respu.hovered() {
+                                    ui.painter().rect_filled(ru, 6.0, pal.hover);
+                                }
+                                icons::icon(
+                                    ui.painter(),
+                                    ru.center(),
+                                    "undo",
+                                    if can_undo {
+                                        if respu.hovered() { pal.text } else { pal.text_secondary }
+                                    } else {
+                                        pal.text_muted.gamma_multiply(0.45)
+                                    },
+                                );
+                                if respu.on_hover_text("Undo (Ctrl+Z)").clicked() && can_undo {
+                                    self.action(ctx, "undo");
+                                }
+
+                                let (rr, respr) = ui.allocate_exact_size(
+                                    vec2(30.0, 28.0),
+                                    if can_redo { Sense::click() } else { Sense::hover() },
+                                );
+                                if can_redo && respr.hovered() {
+                                    ui.painter().rect_filled(rr, 6.0, pal.hover);
+                                }
+                                icons::icon(
+                                    ui.painter(),
+                                    rr.center(),
+                                    "redo",
+                                    if can_redo {
+                                        if respr.hovered() { pal.text } else { pal.text_secondary }
+                                    } else {
+                                        pal.text_muted.gamma_multiply(0.45)
+                                    },
+                                );
+                                if respr.on_hover_text("Redo (Ctrl+Shift+Z)").clicked() && can_redo {
+                                    self.action(ctx, "redo");
+                                }
                             });
                         });
                 });
             });
 
-        // 6. BOTTOM-RIGHT FLOATING HELP (?) BUTTON
+        // 6. BOTTOM-RIGHT FLOATING HELP (?) BUTTON (identical 36px height & baseline!)
         Area::new(Id::new("excali-bottom-right"))
-            .fixed_pos(pos2(f.right() - 50.0, f.bottom() - 48.0))
+            .fixed_pos(pos2((f.right() - 50.0).round(), bottom_y))
             .order(Order::Foreground)
             .show(ctx, |ui| {
                 if !enabled {
                     ui.disable();
                 }
                 pal.island_frame()
-                    .inner_margin(Margin::same(3))
+                    .inner_margin(Margin::symmetric(4, 3))
                     .show(ui, |ui| {
-                        if icons::small_icon_button(
-                            ui,
+                        let (rh, resph) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                        if self.help_open || resph.hovered() {
+                            ui.painter().rect_filled(
+                                rh,
+                                6.0,
+                                if self.help_open { pal.chrome_active } else { pal.hover },
+                            );
+                        }
+                        icons::icon(
+                            ui.painter(),
+                            rh.center(),
                             "help",
-                            "Keyboard shortcuts (?)",
-                            self.help_open,
-                            pal,
-                        )
-                        .clicked()
-                        {
+                            if self.help_open || resph.hovered() {
+                                pal.text
+                            } else {
+                                pal.text_secondary
+                            },
+                        );
+                        if resph.on_hover_text("Keyboard shortcuts (?)").clicked() {
                             self.action(ctx, "help");
                         }
                     });
@@ -1532,69 +1915,221 @@ impl App {
             }
         }
 
-        // Command Palette (Ctrl+/)
+        // Unified Quick Search / Command Palette (Ctrl+/ or 🔍) — renders cleanly above ALL floating islands!
         if let Some(mut query) = self.command_palette.take() {
             let mut close = false;
-            let mut run_cmd: Option<&str> = None;
-            Window::new("Command palette")
-                .title_bar(false)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_TOP, vec2(0.0, 90.0))
+            enum PaletteResult {
+                Cmd(&'static str),
+                OpenFile(PathBuf),
+                SwitchTab(usize),
+                InsertJson(String),
+            }
+            let mut picked: Option<PaletteResult> = None;
+
+            // Backdrop scrim (blocks clicks to canvas & dismisses cleanly when clicking outside)
+            let screen = ctx.screen_rect();
+            Area::new(Id::new("palette-backdrop"))
+                .fixed_pos(screen.min)
+                .order(Order::Tooltip)
                 .show(ctx, |ui| {
-                    ui.set_width(360.0);
-                    let resp = ui.add(
-                        TextEdit::singleline(&mut query)
-                            .hint_text("Type a command...")
-                            .desired_width(350.0),
-                    );
-                    resp.request_focus();
-                    ui.separator();
-                    let commands = [
-                        ("Toggle Dark / Light Theme", "", "theme"),
-                        ("Toggle Projects Sidebar", "Ctrl+B", "side"),
-                        ("Toggle Grid", "Ctrl+'", "grid"),
-                        ("Toggle Snap to Objects", "", "snap"),
-                        ("Toggle Zen Mode", "Alt+Z", "zen"),
-                        ("Toggle Library", "", "library"),
-                        ("New Drawing Tab", "Ctrl+N", "new"),
-                        ("Open Drawing...", "Ctrl+O", "open"),
-                        ("Open Project Folder...", "Ctrl+Shift+O", "folder"),
-                        ("Save Drawing", "Ctrl+S", "save"),
-                        ("Export Image (PNG / SVG)...", "Ctrl+Shift+E", "export_dialog"),
-                        ("Zoom to Fit", "Shift+1", "fit"),
-                        ("Reset Zoom (100%)", "Ctrl+0", "zoom_reset"),
-                        ("Clear Canvas", "", "clear"),
-                        ("Keyboard Shortcuts", "?", "help"),
-                    ];
-                    let q = query.to_lowercase();
-                    let mut first_match = None;
-                    for (name, sc, cmd) in commands {
-                        if q.is_empty() || name.to_lowercase().contains(&q) {
-                            if first_match.is_none() {
-                                first_match = Some(cmd);
-                            }
-                            if menu_row(ui, name, sc, pal) {
-                                run_cmd = Some(cmd);
-                                close = true;
-                            }
-                        }
-                    }
-                    if ui.input(|i| i.key_pressed(Key::Enter)) {
-                        if let Some(cmd) = first_match {
-                            run_cmd = Some(cmd);
-                        }
-                        close = true;
-                    }
-                    if ui.input(|i| i.key_pressed(Key::Escape)) {
+                    let (_, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                    ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(115));
+                    if resp.clicked() {
                         close = true;
                     }
                 });
+
+            let pal_w = 440.0_f32.min(screen.width() - 40.0);
+            let pal_x = screen.center().x - pal_w * 0.5;
+            let pal_y = (screen.top() + 86.0).min(screen.bottom() - 260.0);
+
+            Area::new(Id::new("command-palette-card"))
+                .fixed_pos(pos2(pal_x, pal_y))
+                .order(Order::Tooltip)
+                .show(ctx, |ui| {
+                    Frame::new()
+                        .fill(if pal.dark { Color32::from_rgb(24, 24, 28) } else { pal.island })
+                        .stroke(Stroke::new(1.0, pal.chrome_border))
+                        .corner_radius(CornerRadius::same(12))
+                        .shadow(Shadow {
+                            offset: [0, 12],
+                            blur: 32,
+                            spread: 0,
+                            color: Color32::from_black_alpha(160),
+                        })
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(pal_w - 20.0);
+                            // Crisp search input bar with magnifying glass icon
+                            Frame::new()
+                                .fill(pal.chrome_surface)
+                                .stroke(Stroke::new(1.0, pal.chrome_border))
+                                .corner_radius(8)
+                                .inner_margin(Margin::symmetric(10, 7))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let (ir, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                        draw_search_icon(ui.painter(), ir.center(), pal.text_muted);
+                                        let resp = ui.add(
+                                            TextEdit::singleline(&mut query)
+                                                .frame(false)
+                                                .hint_text("Search drawings, logic components, or commands...")
+                                                .font(FontId::proportional(13.5))
+                                                .desired_width(ui.available_width()),
+                                        );
+                                        resp.request_focus();
+                                    });
+                                });
+                            ui.add_space(6.0);
+
+                            let q = query.trim().to_lowercase();
+                            let mut first_match: Option<PaletteResult> = None;
+
+                            ScrollArea::vertical()
+                                .id_salt("palette-results")
+                                .max_height(340.0)
+                                .show(ui, |ui| {
+                                    // 1. Project Drawings (when searching or if projects exist)
+                                    let mut matching_files = vec![];
+                                    for proj in &self.projects {
+                                        for entry in &proj.entries {
+                                            let name = file_label(entry);
+                                            if q.is_empty() || name.to_lowercase().contains(&q) {
+                                                matching_files.push((name, proj.title(), entry.clone()));
+                                            }
+                                        }
+                                    }
+                                    if !matching_files.is_empty() {
+                                        section_label(ui, "Drawings", pal);
+                                        for (name, folder, path) in matching_files.into_iter().take(5) {
+                                            if first_match.is_none() {
+                                                first_match = Some(PaletteResult::OpenFile(path.clone()));
+                                            }
+                                            if menu_row(ui, &name, &folder, pal) {
+                                                picked = Some(PaletteResult::OpenFile(path));
+                                                close = true;
+                                            }
+                                        }
+                                        ui.add_space(6.0);
+                                    }
+
+                                    // 2. Open Tabs (if >1 tab)
+                                    if self.tabs.len() > 1 {
+                                        let mut matching_tabs = vec![];
+                                        for (i, tab) in self.tabs.iter().enumerate() {
+                                            if q.is_empty() || tab.label.to_lowercase().contains(&q) {
+                                                matching_tabs.push((i, tab.label.clone()));
+                                            }
+                                        }
+                                        if !matching_tabs.is_empty() {
+                                            section_label(ui, "Open tabs", pal);
+                                            for (i, lbl) in matching_tabs.into_iter().take(5) {
+                                                if first_match.is_none() {
+                                                    first_match = Some(PaletteResult::SwitchTab(i));
+                                                }
+                                                if menu_row(ui, &lbl, "Tab", pal) {
+                                                    picked = Some(PaletteResult::SwitchTab(i));
+                                                    close = true;
+                                                }
+                                            }
+                                            ui.add_space(6.0);
+                                        }
+                                    }
+
+                                    // 3. Digital Logic Components (when user types a query like "mux", "and", "dff")
+                                    if !q.is_empty() {
+                                        let packs = library_packs::builtin_packs();
+                                        let mut comp_hits = vec![];
+                                        for pack in &packs {
+                                            for cat in &pack.categories {
+                                                for item in &cat.items {
+                                                    if item.name.to_lowercase().contains(&q)
+                                                        || item.keywords.contains(&q)
+                                                    {
+                                                        comp_hits.push((item.name, cat.name, item.elements.clone()));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if !comp_hits.is_empty() {
+                                            section_label(ui, "Insert Digital Logic component", pal);
+                                            for (name, cat, els) in comp_hits.into_iter().take(6) {
+                                                let payload = json!({
+                                                    "type": "excalidraw/clipboard",
+                                                    "elements": els,
+                                                    "files": {}
+                                                })
+                                                .to_string();
+                                                if first_match.is_none() {
+                                                    first_match = Some(PaletteResult::InsertJson(payload.clone()));
+                                                }
+                                                if menu_row(ui, name, cat, pal) {
+                                                    picked = Some(PaletteResult::InsertJson(payload));
+                                                    close = true;
+                                                }
+                                            }
+                                            ui.add_space(6.0);
+                                        }
+                                    }
+
+                                    // 4. Commands
+                                    let commands = [
+                                        ("New Drawing", "Ctrl+N", "new"),
+                                        ("Open Drawing...", "Ctrl+O", "open"),
+                                        ("Open Project Folder...", "Ctrl+Shift+O", "folder"),
+                                        ("Save Drawing", "Ctrl+S", "save"),
+                                        ("Export Image (PNG / SVG)...", "Ctrl+Shift+E", "export_dialog"),
+                                        ("Toggle Component Packs / Library", "", "library"),
+                                        ("Toggle Projects Sidebar", "Ctrl+B", "side"),
+                                        ("Toggle Dark / Light Theme", "", "theme"),
+                                        ("Toggle Grid", "Ctrl+'", "grid"),
+                                        ("Toggle Snap to Objects", "", "snap"),
+                                        ("Toggle Zen Mode", "Alt+Z", "zen"),
+                                        ("Zoom to Fit", "Shift+1", "fit"),
+                                        ("Reset Zoom (100%)", "Ctrl+0", "zoom_reset"),
+                                        ("Clear Canvas", "", "clear"),
+                                        ("Keyboard Shortcuts", "?", "help"),
+                                    ];
+                                    let matched_cmds: Vec<_> = commands
+                                        .into_iter()
+                                        .filter(|(name, _, _)| q.is_empty() || name.to_lowercase().contains(&q))
+                                        .collect();
+                                    if !matched_cmds.is_empty() {
+                                        section_label(ui, "Commands", pal);
+                                        for (name, sc, cmd) in matched_cmds {
+                                            if first_match.is_none() {
+                                                first_match = Some(PaletteResult::Cmd(cmd));
+                                            }
+                                            if menu_row(ui, name, sc, pal) {
+                                                picked = Some(PaletteResult::Cmd(cmd));
+                                                close = true;
+                                            }
+                                        }
+                                    }
+                                });
+
+                            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                                if picked.is_none() {
+                                    picked = first_match;
+                                }
+                                close = true;
+                            }
+                            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                close = true;
+                            }
+                        });
+                });
+
             if !close {
                 self.command_palette = Some(query);
             }
-            if let Some(cmd) = run_cmd {
-                self.action(ctx, cmd);
+            if let Some(res) = picked {
+                match res {
+                    PaletteResult::Cmd(cmd) => self.action(ctx, cmd),
+                    PaletteResult::OpenFile(path) => self.open(path),
+                    PaletteResult::SwitchTab(idx) => self.switch(idx),
+                    PaletteResult::InsertJson(data) => self.clipboard(ctx, &Event::Paste(data)),
+                }
             }
         }
 
@@ -1677,6 +2212,7 @@ impl eframe::App for App {
         }
 
         self.shortcuts(ctx);
+        handle_frameless_window_resize(ctx);
         let pal = Palette::for_mode(self.dark_mode);
         let enabled = self.editor.edit.is_none()
             && self.command_palette.is_none()
@@ -1704,26 +2240,55 @@ impl eframe::App for App {
                 let canvas_interactive = self.command_palette.is_none()
                     && self.sidebar_rename.is_none()
                     && !self.menu_open
-                    && !self.more_tools_open;
+                    && !self.more_tools_open
+                    && !self.settings_open;
+                let platform_pinch = self.gestures.take_delta();
                 let canvas_rect = self.editor.canvas(
                     ui,
                     &mut self.tabs[self.active],
                     canvas_interactive,
                     self.dark_mode,
+                    platform_pinch,
                 );
+                // Antigravity-style subtle architectural top & left hairline separating shell from canvas
+                if !self.zen_mode {
+                    let p = ui.painter();
+                    let stroke = Stroke::new(1.0, pal.sidebar_border);
+                    p.line_segment(
+                        [pos2(canvas_rect.left(), canvas_rect.top() + 0.5), pos2(canvas_rect.right(), canvas_rect.top() + 0.5)],
+                        stroke,
+                    );
+                    if self.side {
+                        p.line_segment(
+                            [pos2(canvas_rect.left() + 0.5, canvas_rect.top()), pos2(canvas_rect.left() + 0.5, canvas_rect.bottom())],
+                            stroke,
+                        );
+                    }
+                }
                 // Dismiss open floating popups when clicking on the canvas outside them.
-                if (self.menu_open || self.more_tools_open || self.editor.context_menu_pos.is_some())
+                if (self.menu_open
+                    || self.more_tools_open
+                    || self.settings_open
+                    || self.editor.context_menu_pos.is_some())
                     && ui.input(|i| i.pointer.primary_pressed())
                 {
                     if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                         if canvas_rect.contains(pos) && !ctx.is_pointer_over_area() {
                             self.menu_open = false;
                             self.more_tools_open = false;
+                            self.settings_open = false;
                             self.editor.context_menu_pos = None;
                         }
                     }
                 }
             });
+
+        // Subtle crisp 1px outer border around frameless window when not maximized
+        if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+            let sr = ctx.screen_rect();
+            ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("window-border")))
+                .rect_stroke(sr, 0.0, Stroke::new(1.0, pal.chrome_border), StrokeKind::Inside);
+        }
 
         self.render_floating_islands(ctx, pal, enabled);
         self.render_context_menu(ctx, pal);
@@ -1806,10 +2371,10 @@ fn pill_btn(ui: &mut Ui, label: &str, active: bool, pal: Palette) -> bool {
 }
 
 fn menu_row(ui: &mut Ui, label: &str, shortcut: &str, pal: Palette) -> bool {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
-        p.rect_filled(r, 5.0, pal.hover);
+        p.rect_filled(r, 6.0, pal.chrome_hover);
     }
     p.text(
         pos2(r.left() + 8.0, r.center().y),
@@ -1828,4 +2393,117 @@ fn menu_row(ui: &mut Ui, label: &str, shortcut: &str, pal: Palette) -> bool {
         );
     }
     resp.clicked()
+}
+
+/// Antigravity-style left-aligned subtle primary sidebar action button (e.g. "+ New Drawing").
+fn sidebar_primary_button(ui: &mut Ui, label: &str, pal: Palette) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    let p = ui.painter();
+    p.rect(
+        rect,
+        8.0,
+        if resp.hovered() { pal.chrome_hover } else { pal.chrome_surface },
+        Stroke::new(1.0, pal.chrome_border),
+        StrokeKind::Inside,
+    );
+    let ic = pos2(rect.left() + 16.0, rect.center().y);
+    let s = Stroke::new(1.3, pal.text_secondary);
+    p.line_segment([ic + vec2(-4.5, 0.0), ic + vec2(4.5, 0.0)], s);
+    p.line_segment([ic + vec2(0.0, -4.5), ic + vec2(0.0, 4.5)], s);
+    p.text(
+        pos2(rect.left() + 30.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.0),
+        pal.text,
+    );
+    resp
+}
+
+/// Clean Antigravity-style borderless monochrome sidebar nav row.
+fn sidebar_nav_row(ui: &mut Ui, icon_kind: &str, label: &str, active: bool, pal: Palette) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    let p = ui.painter();
+    if active {
+        p.rect_filled(rect, 7.0, pal.chrome_active);
+    } else if resp.hovered() {
+        p.rect_filled(rect, 7.0, pal.chrome_hover);
+    }
+    let ic = pos2(rect.left() + 16.0, rect.center().y);
+    let fg = if active || resp.hovered() {
+        pal.text
+    } else {
+        pal.text_secondary
+    };
+    let s = Stroke::new(1.2, fg);
+    match icon_kind {
+        "folder" => {
+            p.rect_stroke(
+                Rect::from_center_size(ic + vec2(0.0, 0.8), vec2(12.0, 8.5)),
+                1.8,
+                s,
+                StrokeKind::Middle,
+            );
+            p.line_segment([ic + vec2(-5.5, -3.8), ic + vec2(-1.0, -3.8)], Stroke::new(1.6, fg));
+        }
+        "library" => {
+            icons::icon(p, ic, "library", fg);
+        }
+        "settings" => {
+            p.circle_stroke(ic, 3.2, s);
+            for k in 0..6 {
+                let a = k as f32 * std::f32::consts::TAU / 6.0;
+                let dir = vec2(a.cos(), a.sin());
+                p.line_segment([ic + dir * 4.4, ic + dir * 6.2], Stroke::new(1.4, fg));
+            }
+        }
+        _ => {}
+    }
+    p.text(
+        pos2(rect.left() + 30.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.0),
+        fg,
+    );
+    resp
+}
+
+fn draw_search_icon(p: &Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.35, color);
+    p.circle_stroke(c + vec2(-1.2, -1.2), 4.8, s);
+    p.line_segment([c + vec2(2.4, 2.4), c + vec2(5.8, 5.8)], s);
+}
+
+/// Provides native-feeling 6px edge and corner resize grips for our frameless desktop window.
+fn handle_frameless_window_resize(ctx: &Context) {
+    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+        return;
+    }
+    let screen = ctx.screen_rect();
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let edge = 6.0;
+    let left = pos.x <= screen.left() + edge;
+    let right = pos.x >= screen.right() - edge;
+    let top = pos.y <= screen.top() + edge;
+    let bottom = pos.y >= screen.bottom() - edge;
+    let dir = match (left, right, top, bottom) {
+        (true, _, true, _) => Some((ResizeDirection::NorthWest, CursorIcon::ResizeNwSe)),
+        (_, true, true, _) => Some((ResizeDirection::NorthEast, CursorIcon::ResizeNeSw)),
+        (true, _, _, true) => Some((ResizeDirection::SouthWest, CursorIcon::ResizeNeSw)),
+        (_, true, _, true) => Some((ResizeDirection::SouthEast, CursorIcon::ResizeNwSe)),
+        (true, _, _, _) => Some((ResizeDirection::West, CursorIcon::ResizeHorizontal)),
+        (_, true, _, _) => Some((ResizeDirection::East, CursorIcon::ResizeHorizontal)),
+        (_, _, true, _) => Some((ResizeDirection::North, CursorIcon::ResizeVertical)),
+        (_, _, _, true) => Some((ResizeDirection::South, CursorIcon::ResizeVertical)),
+        _ => None,
+    };
+    if let Some((resize_dir, cursor)) = dir {
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(resize_dir));
+        }
+    }
 }

@@ -18,6 +18,7 @@ pub struct Prefs {
     pub dark_mode: bool,
     pub grid: bool,
     pub snap_to_objects: bool,
+    pub logo_style: u8,
 }
 
 impl Default for Prefs {
@@ -31,6 +32,7 @@ impl Default for Prefs {
             dark_mode: true,
             grid: false,
             snap_to_objects: true,
+            logo_style: 0,
         }
     }
 }
@@ -158,7 +160,6 @@ impl Project {
         let mut action = ProjectAction::None;
         let mut toggled = false;
 
-        // --- Project Folder Header Row (Antigravity-style comfortable 34px hit target) ---
         let renaming_folder = rename
             .as_ref()
             .is_some_and(|r| r.target == RenameTarget::Folder(self.path.clone()));
@@ -167,22 +168,20 @@ impl Project {
             let mut commit = false;
             let mut cancel = false;
             if let Some(state) = rename.as_mut() {
-                ui.horizontal(|ui| {
-                    let resp = ui.add(
-                        TextEdit::singleline(&mut state.draft)
-                            .desired_width(ui.available_width())
-                            .font(FontId::proportional(13.5)),
-                    );
-                    if state.just_opened {
-                        resp.request_focus();
-                        state.just_opened = false;
-                    }
-                    if ui.input(|i| i.key_pressed(Key::Enter)) {
-                        commit = true;
-                    } else if ui.input(|i| i.key_pressed(Key::Escape)) || resp.lost_focus() {
-                        cancel = true;
-                    }
-                });
+                let resp = ui.add(
+                    TextEdit::singleline(&mut state.draft)
+                        .desired_width(ui.available_width())
+                        .font(FontId::proportional(13.0)),
+                );
+                if state.just_opened {
+                    resp.request_focus();
+                    state.just_opened = false;
+                }
+                if ui.input(|i| i.key_pressed(Key::Enter)) {
+                    commit = true;
+                } else if ui.input(|i| i.key_pressed(Key::Escape)) || resp.lost_focus() {
+                    cancel = true;
+                }
             }
             if commit {
                 if let Some(state) = rename.take() {
@@ -193,75 +192,82 @@ impl Project {
             }
         } else {
             let row_w = ui.available_width();
-            let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 34.0), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 30.0), Sense::click());
             let p = ui.painter();
 
             if resp.hovered() {
-                p.rect_filled(rect, 8.0, pal.hover);
+                p.rect_filled(rect, 7.0, pal.chrome_hover);
             }
 
-            // Crisp vector chevron
-            let chev_c = pos2(rect.left() + 13.0, rect.center().y);
-            let chev_s = Stroke::new(1.5, pal.text_muted);
+            // Crisp monochrome chevron
+            let chev_c = pos2(rect.left() + 10.0, rect.center().y);
+            let chev_s = Stroke::new(1.3, pal.text_muted);
             if self.expanded {
                 p.add(Shape::line(
                     vec![
-                        chev_c + vec2(-3.5, -2.0),
-                        chev_c + vec2(0.0, 2.2),
-                        chev_c + vec2(3.5, -2.0),
+                        chev_c + vec2(-3.0, -1.6),
+                        chev_c + vec2(0.0, 1.8),
+                        chev_c + vec2(3.0, -1.6),
                     ],
                     chev_s,
                 ));
             } else {
                 p.add(Shape::line(
                     vec![
-                        chev_c + vec2(-2.0, -3.5),
-                        chev_c + vec2(2.2, 0.0),
-                        chev_c + vec2(-2.0, 3.5),
+                        chev_c + vec2(-1.6, -3.0),
+                        chev_c + vec2(1.8, 0.0),
+                        chev_c + vec2(-1.6, 3.0),
                     ],
                     chev_s,
                 ));
             }
 
-            // Crisp vector folder icon
-            let fx = rect.left() + 26.0;
+            // Crisp monochrome folder icon (no purple accent!)
+            let fx = rect.left() + 21.0;
             let fy = rect.center().y;
-            let folder_color = if self.expanded { pal.accent } else { pal.text_muted };
+            let folder_col = if resp.hovered() {
+                pal.text_secondary
+            } else {
+                pal.text_muted
+            };
             p.rect_stroke(
-                Rect::from_min_size(pos2(fx, fy - 4.5), vec2(13.0, 9.5)),
-                2.0,
-                Stroke::new(1.3, folder_color),
+                Rect::from_min_size(pos2(fx, fy - 4.0), vec2(12.0, 8.5)),
+                1.8,
+                Stroke::new(1.2, folder_col),
                 StrokeKind::Middle,
             );
             p.line_segment(
-                [pos2(fx, fy - 4.5), pos2(fx + 5.5, fy - 4.5)],
-                Stroke::new(2.0, folder_color),
+                [pos2(fx + 0.5, fy - 4.5), pos2(fx + 5.0, fy - 4.5)],
+                Stroke::new(1.6, folder_col),
             );
 
             // Folder name
             let title = self.title();
-            let title_x = fx + 20.0;
-            let max_title_w = (rect.right() - title_x - 48.0).max(40.0);
-            let galley = p.layout(
-                title.clone(),
-                FontId::proportional(13.5),
-                pal.text,
-                max_title_w,
-            );
-            p.galley(
+            let title_x = fx + 18.0;
+            let title_col = if resp.hovered() {
+                pal.text
+            } else {
+                pal.text_secondary
+            };
+            let galley = p.layout_no_wrap(title.clone(), FontId::proportional(13.0), title_col);
+            let clip_p = p.with_clip_rect(Rect::from_min_max(
+                pos2(title_x, rect.top()),
+                pos2(rect.right() - 44.0, rect.bottom()),
+            ));
+            clip_p.galley(
                 pos2(title_x, rect.center().y - galley.size().y * 0.5),
                 galley,
-                pal.text,
+                title_col,
             );
 
-            // Hover quick-action buttons (+ New drawing, × Remove)
+            // Hover subtle quick-action icons (+ New drawing, × Remove)
             let plus_rect = Rect::from_min_size(
-                pos2(rect.right() - 48.0, rect.top() + 5.0),
-                vec2(22.0, 24.0),
+                pos2(rect.right() - 44.0, rect.top() + 4.0),
+                vec2(20.0, 22.0),
             );
             let close_rect = Rect::from_min_size(
-                pos2(rect.right() - 24.0, rect.top() + 5.0),
-                vec2(22.0, 24.0),
+                pos2(rect.right() - 22.0, rect.top() + 4.0),
+                vec2(20.0, 22.0),
             );
             let hover_pos = ui.input(|i| i.pointer.hover_pos());
             let over_plus = hover_pos.is_some_and(|hp| plus_rect.contains(hp));
@@ -269,24 +275,24 @@ impl Project {
 
             if resp.hovered() {
                 if over_plus {
-                    p.rect_filled(plus_rect, 5.0, pal.active_bg);
+                    p.rect_filled(plus_rect, 5.0, pal.chrome_active);
                 }
                 p.text(
                     plus_rect.center(),
                     Align2::CENTER_CENTER,
                     "+",
-                    FontId::proportional(15.0),
-                    if over_plus { pal.active_fg } else { pal.text_muted },
+                    FontId::proportional(14.0),
+                    if over_plus { pal.text } else { pal.text_muted },
                 );
                 if over_close {
-                    p.rect_filled(close_rect, 5.0, pal.active_bg);
+                    p.rect_filled(close_rect, 5.0, pal.chrome_active);
                 }
                 p.text(
                     close_rect.center(),
                     Align2::CENTER_CENTER,
                     "×",
-                    FontId::proportional(14.0),
-                    if over_close { pal.active_fg } else { pal.text_muted },
+                    FontId::proportional(13.0),
+                    if over_close { pal.text } else { pal.text_muted },
                 );
             }
 
@@ -301,7 +307,6 @@ impl Project {
                 }
             }
 
-            // Right-click context menu on Project Folder!
             resp.context_menu(|ui| {
                 ui.set_min_width(170.0);
                 if ui.button("Rename project...").clicked() {
@@ -327,37 +332,46 @@ impl Project {
                 }
             });
 
-            resp.on_hover_text(format!("{}\nRight-click to rename or add drawing", self.path.display()));
+            resp.on_hover_text(format!(
+                "{}\nRight-click to rename or add drawing",
+                self.path.display()
+            ));
         }
 
         // --- Drawing Entries Inside Project Folder ---
         if self.expanded {
             ui.add_space(2.0);
-            ui.indent(&self.path, |ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
-                if let Some(e) = &self.error {
+            let entries = self.entries.clone();
+            if let Some(e) = &self.error {
+                ui.horizontal(|ui| {
+                    ui.add_space(18.0);
                     ui.label(RichText::new(e).small().color(pal.danger));
-                }
-                if self.entries.is_empty() {
+                });
+            }
+            if entries.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(18.0);
                     ui.label(
-                        RichText::new("No drawings yet — click + to create")
+                        RichText::new("No drawings yet")
                             .size(12.0)
                             .color(pal.text_muted),
                     );
-                }
-                let entries = self.entries.clone();
-                for path in entries {
-                    let is_renaming = rename
-                        .as_ref()
-                        .is_some_and(|r| r.target == RenameTarget::File(path.clone()));
+                });
+            }
+            for path in entries {
+                let is_renaming = rename
+                    .as_ref()
+                    .is_some_and(|r| r.target == RenameTarget::File(path.clone()));
 
-                    if is_renaming {
-                        let mut commit = false;
-                        let mut cancel = false;
-                        if let Some(state) = rename.as_mut() {
+                if is_renaming {
+                    let mut commit = false;
+                    let mut cancel = false;
+                    if let Some(state) = rename.as_mut() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(12.0);
                             let resp = ui.add(
                                 TextEdit::singleline(&mut state.draft)
-                                    .desired_width(ui.available_width())
+                                    .desired_width((ui.available_width() - 4.0).max(80.0))
                                     .font(FontId::proportional(13.0)),
                             );
                             if state.just_opened {
@@ -366,117 +380,120 @@ impl Project {
                             }
                             if ui.input(|i| i.key_pressed(Key::Enter)) {
                                 commit = true;
-                            } else if ui.input(|i| i.key_pressed(Key::Escape)) || resp.lost_focus() {
+                            } else if ui.input(|i| i.key_pressed(Key::Escape)) || resp.lost_focus()
+                            {
                                 cancel = true;
                             }
-                        }
-                        if commit {
-                            if let Some(state) = rename.take() {
-                                action = ProjectAction::RenameFile(path.clone(), state.draft);
-                            }
-                        } else if cancel {
-                            *rename = None;
-                        }
-                        continue;
+                        });
                     }
-
-                    let rel = path
-                        .strip_prefix(&self.path)
-                        .unwrap_or(&path)
-                        .with_extension("");
-                    let stem = path
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    let is_active = active == Some(path.as_path());
-                    let row_w = ui.available_width();
-                    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 32.0), Sense::click());
-                    let p = ui.painter();
-
-                    if is_active {
-                        p.rect_filled(rect, 7.0, pal.active_bg);
-                        // Subtle Antigravity-style left accent pill
-                        p.rect_filled(
-                            Rect::from_min_size(
-                                pos2(rect.left() + 2.0, rect.top() + 7.0),
-                                vec2(3.0, rect.height() - 14.0),
-                            ),
-                            2.0,
-                            pal.accent,
-                        );
-                    } else if resp.hovered() {
-                        p.rect_filled(rect, 7.0, pal.hover);
+                    if commit {
+                        if let Some(state) = rename.take() {
+                            action = ProjectAction::RenameFile(path.clone(), state.draft);
+                        }
+                    } else if cancel {
+                        *rename = None;
                     }
-
-                    // Crisp small sketch page icon
-                    let ic = pos2(rect.left() + 17.0, rect.center().y);
-                    let icon_col = if is_active { pal.active_fg } else { pal.text_muted };
-                    p.rect_stroke(
-                        Rect::from_center_size(ic, vec2(10.0, 12.0)),
-                        1.8,
-                        Stroke::new(1.2, icon_col),
-                        StrokeKind::Middle,
-                    );
-                    p.line_segment(
-                        [ic + vec2(-2.5, -2.0), ic + vec2(2.5, -2.0)],
-                        Stroke::new(1.0, icon_col),
-                    );
-                    p.line_segment(
-                        [ic + vec2(-2.5, 1.5), ic + vec2(1.5, 1.5)],
-                        Stroke::new(1.0, icon_col),
-                    );
-
-                    // Drawing label
-                    let tx = rect.left() + 30.0;
-                    let text_col = if is_active { pal.active_fg } else { pal.text };
-                    let galley = p.layout_no_wrap(
-                        rel.display().to_string(),
-                        FontId::proportional(13.0),
-                        text_col,
-                    );
-                    let clip_painter = p.with_clip_rect(Rect::from_min_max(
-                        pos2(tx, rect.top()),
-                        pos2(rect.right() - 8.0, rect.bottom()),
-                    ));
-                    clip_painter.galley(
-                        pos2(tx, rect.center().y - galley.size().y * 0.5),
-                        galley,
-                        text_col,
-                    );
-
-                    if resp.clicked() {
-                        action = ProjectAction::Open(path.clone());
-                    }
-
-                    // Right-click context menu on Drawing File!
-                    resp.context_menu(|ui| {
-                        ui.set_min_width(160.0);
-                        if ui.button("Rename...").clicked() {
-                            *rename = Some(SidebarRename {
-                                target: RenameTarget::File(path.clone()),
-                                draft: stem.clone(),
-                                just_opened: true,
-                            });
-                            ui.close_menu();
-                        }
-                        if ui.button("Duplicate").clicked() {
-                            action = ProjectAction::DuplicateFile(path.clone());
-                            ui.close_menu();
-                        }
-                        ui.separator();
-                        if ui
-                            .button(RichText::new("Delete").color(pal.danger))
-                            .clicked()
-                        {
-                            action = ProjectAction::DeleteFile(path.clone());
-                            ui.close_menu();
-                        }
-                    });
-
-                    resp.on_hover_text(format!("{}\nRight-click to rename, duplicate, or delete", path.display()));
+                    continue;
                 }
-            });
+
+                let rel = path
+                    .strip_prefix(&self.path)
+                    .unwrap_or(&path)
+                    .with_extension("");
+                let stem = path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let is_active = active == Some(path.as_path());
+                let row_w = ui.available_width();
+                let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 30.0), Sense::click());
+                let p = ui.painter();
+
+                // Clean Antigravity neutral charcoal active pill (NO purple fill, NO left stripe!)
+                if is_active {
+                    p.rect_filled(rect, 7.0, pal.chrome_active);
+                } else if resp.hovered() {
+                    p.rect_filled(rect, 7.0, pal.chrome_hover);
+                }
+
+                // Subtle monochrome sketch page icon
+                let ic = pos2(rect.left() + 22.0, rect.center().y);
+                let icon_col = if is_active {
+                    pal.text_secondary
+                } else {
+                    pal.text_muted
+                };
+                p.rect_stroke(
+                    Rect::from_center_size(ic, vec2(9.5, 11.5)),
+                    1.6,
+                    Stroke::new(1.1, icon_col),
+                    StrokeKind::Middle,
+                );
+                p.line_segment(
+                    [ic + vec2(-2.2, -1.8), ic + vec2(2.2, -1.8)],
+                    Stroke::new(1.0, icon_col),
+                );
+                p.line_segment(
+                    [ic + vec2(-2.2, 1.4), ic + vec2(1.2, 1.4)],
+                    Stroke::new(1.0, icon_col),
+                );
+
+                // Drawing label
+                let tx = rect.left() + 34.0;
+                let text_col = if is_active || resp.hovered() {
+                    pal.text
+                } else {
+                    pal.text_secondary
+                };
+                let galley = p.layout_no_wrap(
+                    rel.display().to_string(),
+                    FontId::proportional(13.0),
+                    text_col,
+                );
+                let clip_painter = p.with_clip_rect(Rect::from_min_max(
+                    pos2(tx, rect.top()),
+                    pos2(rect.right() - 8.0, rect.bottom()),
+                ));
+                clip_painter.galley(
+                    pos2(tx, rect.center().y - galley.size().y * 0.5),
+                    galley,
+                    text_col,
+                );
+
+                if resp.clicked() {
+                    action = ProjectAction::Open(path.clone());
+                }
+
+                resp.context_menu(|ui| {
+                    ui.set_min_width(160.0);
+                    if ui.button("Rename...").clicked() {
+                        *rename = Some(SidebarRename {
+                            target: RenameTarget::File(path.clone()),
+                            draft: stem.clone(),
+                            just_opened: true,
+                        });
+                        ui.close_menu();
+                    }
+                    if ui.button("Duplicate").clicked() {
+                        action = ProjectAction::DuplicateFile(path.clone());
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui
+                        .button(RichText::new("Delete").color(pal.danger))
+                        .clicked()
+                    {
+                        action = ProjectAction::DeleteFile(path.clone());
+                        ui.close_menu();
+                    }
+                });
+
+                resp.on_hover_text(format!(
+                    "{}\nRight-click to rename, duplicate, or delete",
+                    path.display()
+                ));
+            }
             ui.add_space(4.0);
         }
 

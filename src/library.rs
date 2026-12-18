@@ -122,105 +122,216 @@ impl Library {
 
         SidePanel::right("library-panel")
             .resizable(true)
-            .default_width(292.0)
-            .width_range(240.0..=420.0)
+            .default_width(304.0)
+            .width_range(260.0..=440.0)
             .frame(
                 Frame::new()
-                    .fill(pal.island)
-                    .stroke(Stroke::new(1.0, pal.island_border))
-                    .inner_margin(Margin::same(12)),
+                    .fill(pal.sidebar)
+                    .stroke(Stroke::NONE)
+                    .inner_margin(Margin {
+                        left: 14,
+                        right: 14,
+                        top: 12,
+                        bottom: 12,
+                    }),
             )
             .show(ctx, |ui| {
+                // Crisp 1px obsidian divider on the left edge (matches left sidebar hairline)
+                let panel_rect = ui.max_rect().expand2(vec2(14.0, 12.0));
+                ui.painter().line_segment(
+                    [panel_rect.left_top(), panel_rect.left_bottom()],
+                    Stroke::new(1.0, pal.sidebar_border),
+                );
+
+                let hover_border = if pal.dark {
+                    Color32::from_rgb(56, 56, 66)
+                } else {
+                    Color32::from_rgb(196, 196, 208)
+                };
+
                 // Header
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Library").strong().size(15.0));
+                    ui.label(
+                        RichText::new("Library")
+                            .size(14.0)
+                            .color(pal.text),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(Button::new("×").frame(false))
-                            .on_hover_text("Close library")
-                            .clicked()
-                        {
+                        let (cr, cresp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                        if cresp.hovered() {
+                            ui.painter().rect_filled(cr, 6.0, pal.chrome_hover);
+                        }
+                        let cc = cr.center();
+                        let col = if cresp.hovered() {
+                            pal.text
+                        } else {
+                            pal.text_secondary
+                        };
+                        let stroke = Stroke::new(1.3, col);
+                        ui.painter().line_segment(
+                            [cc + vec2(-4.0, -4.0), cc + vec2(4.0, 4.0)],
+                            stroke,
+                        );
+                        ui.painter().line_segment(
+                            [cc + vec2(4.0, -4.0), cc + vec2(-4.0, 4.0)],
+                            stroke,
+                        );
+                        if cresp.on_hover_text("Close library").clicked() {
                             self.open = false;
                         }
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(10.0);
 
-                // Segmented tab switch: Packs | My Library
-                ui.horizontal(|ui| {
-                    let half = (ui.available_width() - 6.0) * 0.5;
-                    for (tab_val, label) in [
-                        (LibraryTab::Packs, "Component Packs"),
-                        (LibraryTab::Personal, "My Library"),
-                    ] {
-                        let active = self.tab == tab_val;
-                        let fill = if active {
-                            pal.active_bg
-                        } else if pal.dark {
-                            Color32::from_rgb(44, 44, 52)
-                        } else {
-                            Color32::from_rgb(242, 242, 247)
-                        };
-                        let fg = if active { pal.active_fg } else { pal.text_muted };
-                        if ui
-                            .add_sized(
-                                [half, 26.0],
-                                Button::new(RichText::new(label).size(12.0).color(fg))
-                                    .fill(fill)
-                                    .corner_radius(6.0),
-                            )
-                            .clicked()
-                        {
-                            self.tab = tab_val;
-                        }
-                    }
-                });
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(6.0);
+                // Unified monochrome segmented tab switch: Component Packs | My Library
+                Frame::new()
+                    .fill(pal.chrome_surface)
+                    .stroke(Stroke::new(1.0, pal.chrome_border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            let half = ((ui.available_width() - 3.0) * 0.5).max(80.0);
+                            for (tab_val, label) in [
+                                (LibraryTab::Packs, "Component Packs"),
+                                (LibraryTab::Personal, "My Library"),
+                            ] {
+                                let active = self.tab == tab_val;
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(vec2(half, 26.0), Sense::click());
+                                let bg = if active {
+                                    pal.chrome_active
+                                } else if resp.hovered() {
+                                    pal.chrome_hover
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                if bg != Color32::TRANSPARENT {
+                                    ui.painter().rect_filled(rect, 6.0, bg);
+                                }
+                                let fg = if active || resp.hovered() {
+                                    pal.text
+                                } else {
+                                    pal.text_secondary
+                                };
+                                let galley = ui.painter().layout_no_wrap(
+                                    label.to_owned(),
+                                    FontId::proportional(12.5),
+                                    fg,
+                                );
+                                ui.painter().galley(
+                                    pos2(
+                                        (rect.center().x - galley.size().x * 0.5).round(),
+                                        (rect.center().y - galley.size().y * 0.5).round(),
+                                    ),
+                                    galley,
+                                    fg,
+                                );
+                                if resp.clicked() {
+                                    self.tab = tab_val;
+                                }
+                            }
+                        });
+                    });
+
+                ui.add_space(14.0);
 
                 match self.tab {
                     LibraryTab::Packs => {
                         if let Some(pack_idx) = self.active_pack {
                             let pack = &self.packs[pack_idx];
                             ui.horizontal(|ui| {
-                                if ui
-                                    .add(
-                                        Button::new(
-                                            RichText::new("← Packs").size(12.0).color(pal.accent),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .clicked()
-                                {
+                                // Monochrome back pill
+                                let back_galley = ui.painter().layout_no_wrap(
+                                    "← Packs".to_owned(),
+                                    FontId::proportional(12.5),
+                                    pal.text_secondary,
+                                );
+                                let (br, bresp) = ui.allocate_exact_size(
+                                    vec2(back_galley.size().x + 12.0, 24.0),
+                                    Sense::click(),
+                                );
+                                if bresp.hovered() {
+                                    ui.painter().rect_filled(br, 6.0, pal.chrome_hover);
+                                }
+                                let bfg = if bresp.hovered() {
+                                    pal.text
+                                } else {
+                                    pal.text_secondary
+                                };
+                                let back_galley = ui.painter().layout_no_wrap(
+                                    "← Packs".to_owned(),
+                                    FontId::proportional(12.5),
+                                    bfg,
+                                );
+                                ui.painter().galley(
+                                    pos2(
+                                        (br.left() + 6.0).round(),
+                                        (br.center().y - back_galley.size().y * 0.5).round(),
+                                    ),
+                                    back_galley,
+                                    bfg,
+                                );
+                                if bresp.clicked() {
                                     self.active_pack = None;
                                     self.search.clear();
                                     return;
                                 }
-                                ui.label(RichText::new(pack.name).strong().size(13.5));
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(pack.name).size(13.0).color(pal.text));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
                                         RichText::new(format!("{} items", pack.total_items()))
-                                            .small()
+                                            .size(11.5)
                                             .color(pal.text_muted),
                                     );
                                 });
                             });
-                            ui.add_space(6.0);
-                            ui.add(
-                                TextEdit::singleline(&mut self.search)
-                                    .hint_text("Filter (e.g. MUX, AND, DFF, ALU)...")
-                                    .desired_width(ui.available_width()),
-                            );
                             ui.add_space(8.0);
+
+                            // Clean monochrome filter box
+                            Frame::new()
+                                .fill(pal.chrome_surface)
+                                .stroke(Stroke::new(1.0, pal.chrome_border))
+                                .corner_radius(CornerRadius::same(7))
+                                .inner_margin(Margin::symmetric(9, 5))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let (ir, _) = ui.allocate_exact_size(
+                                            vec2(14.0, 16.0),
+                                            Sense::hover(),
+                                        );
+                                        let ic = ir.center();
+                                        let s = Stroke::new(1.25, pal.text_muted);
+                                        ui.painter().circle_stroke(
+                                            ic + vec2(-1.5, -1.5),
+                                            4.0,
+                                            s,
+                                        );
+                                        ui.painter().line_segment(
+                                            [ic + vec2(1.4, 1.4), ic + vec2(4.6, 4.6)],
+                                            s,
+                                        );
+                                        ui.add(
+                                            TextEdit::singleline(&mut self.search)
+                                                .frame(false)
+                                                .font(FontId::proportional(12.5))
+                                                .hint_text("Filter (MUX, AND, DFF, ALU...)")
+                                                .desired_width(ui.available_width()),
+                                        );
+                                    });
+                                });
+                            ui.add_space(10.0);
 
                             let query = self.search.trim().to_lowercase();
                             ScrollArea::vertical()
                                 .id_salt(pack.id)
                                 .show(ui, |ui| {
                                     let cols = 2;
+                                    let gap = 8.0;
                                     let card_w =
-                                        ((ui.available_width() - 8.0) / cols as f32).max(100.0);
+                                        ((ui.available_width() - gap) / cols as f32).max(100.0);
                                     for cat in &pack.categories {
                                         let matching: Vec<_> = cat
                                             .items
@@ -235,15 +346,15 @@ impl Library {
                                             continue;
                                         }
                                         ui.label(
-                                            RichText::new(cat.name.to_uppercase())
-                                                .size(10.5)
-                                                .strong()
+                                            RichText::new(cat.name)
+                                                .size(12.0)
                                                 .color(pal.text_muted),
                                         );
-                                        ui.add_space(4.0);
+                                        ui.add_space(6.0);
 
                                         for row in (0..matching.len()).step_by(cols) {
                                             ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = gap;
                                                 for c in 0..cols {
                                                     let idx = row + c;
                                                     if idx >= matching.len() {
@@ -251,31 +362,31 @@ impl Library {
                                                     }
                                                     let item = matching[idx];
                                                     let (rect, resp) = ui.allocate_exact_size(
-                                                        vec2(card_w, 86.0),
+                                                        vec2(card_w, 90.0),
                                                         Sense::click(),
                                                     );
                                                     let p = ui.painter();
                                                     p.rect(
                                                         rect,
-                                                        7.0,
+                                                        8.0,
                                                         if resp.hovered() {
-                                                            pal.hover
+                                                            pal.chrome_hover
                                                         } else {
-                                                            pal.canvas
+                                                            pal.chrome_surface
                                                         },
                                                         Stroke::new(
                                                             1.0,
                                                             if resp.hovered() {
-                                                                pal.accent.gamma_multiply(0.65)
+                                                                hover_border
                                                             } else {
-                                                                pal.island_border
+                                                                pal.chrome_border
                                                             },
                                                         ),
                                                         StrokeKind::Inside,
                                                     );
                                                     let preview_rect = Rect::from_min_max(
-                                                        rect.min + vec2(8.0, 6.0),
-                                                        pos2(rect.right() - 8.0, rect.bottom() - 20.0),
+                                                        rect.min + vec2(10.0, 8.0),
+                                                        pos2(rect.right() - 10.0, rect.bottom() - 24.0),
                                                     );
                                                     draw_mini_preview(
                                                         p,
@@ -283,18 +394,29 @@ impl Library {
                                                         &item.elements,
                                                         dark,
                                                     );
-                                                    p.text(
-                                                        pos2(rect.center().x, rect.bottom() - 5.0),
-                                                        Align2::CENTER_BOTTOM,
-                                                        item.name,
-                                                        FontId::proportional(11.0),
-                                                        pal.text,
+                                                    let lbl_col = if resp.hovered() {
+                                                        pal.text
+                                                    } else {
+                                                        pal.text_secondary
+                                                    };
+                                                    let lbl_galley = p.layout_no_wrap(
+                                                        item.name.to_owned(),
+                                                        FontId::proportional(12.0),
+                                                        lbl_col,
+                                                    );
+                                                    p.galley(
+                                                        pos2(
+                                                            (rect.center().x - lbl_galley.size().x * 0.5).round(),
+                                                            (rect.bottom() - lbl_galley.size().y - 6.0).round(),
+                                                        ),
+                                                        lbl_galley,
+                                                        lbl_col,
                                                     );
 
                                                     // Hover bookmark (+) badge to save into My Library
                                                     let pin_rect = Rect::from_min_size(
-                                                        pos2(rect.right() - 20.0, rect.top() + 3.0),
-                                                        vec2(16.0, 16.0),
+                                                        pos2(rect.right() - 22.0, rect.top() + 4.0),
+                                                        vec2(18.0, 18.0),
                                                     );
                                                     let pin_clicked = resp.clicked()
                                                         && ui
@@ -307,7 +429,7 @@ impl Library {
                                                             pin_rect.center(),
                                                             Align2::CENTER_CENTER,
                                                             "+",
-                                                            FontId::proportional(12.0),
+                                                            FontId::proportional(13.0),
                                                             pal.text_muted,
                                                         );
                                                     }
@@ -332,58 +454,91 @@ impl Library {
                                                     ));
                                                 }
                                             });
-                                            ui.add_space(4.0);
+                                            ui.add_space(6.0);
                                         }
                                         ui.add_space(8.0);
                                     }
                                 });
                         } else {
-                            // Top-level Packs ("Crates") browser!
+                            // Top-level Packs browser
                             ui.label(
-                                RichText::new("BUILT-IN CRATES")
-                                    .size(10.5)
-                                    .strong()
+                                RichText::new("Built-in packs")
+                                    .size(12.0)
                                     .color(pal.text_muted),
                             );
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
                             ScrollArea::vertical()
                                 .id_salt("packs-list-scroll")
                                 .show(ui, |ui| {
                                     for (i, pack) in self.packs.iter().enumerate() {
+                                        let card_w = ui.available_width();
+                                        let badge_sz = 56.0;
+                                        let pad_x = 12.0;
+                                        let pad_y = 14.0;
+                                        let text_x_off = pad_x + badge_sz + 12.0;
+                                        let text_w = (card_w - text_x_off - 14.0).max(80.0);
+
+                                        // Pre-measure wrapped subtitle so card height adapts with generous padding
+                                        let title_galley = ui.painter().layout_no_wrap(
+                                            pack.name.to_owned(),
+                                            FontId::proportional(13.0),
+                                            pal.text,
+                                        );
+                                        let count_galley = ui.painter().layout_no_wrap(
+                                            format!("{} components", pack.total_items()),
+                                            FontId::proportional(11.5),
+                                            pal.text_muted,
+                                        );
+                                        let sub_galley = ui.painter().layout(
+                                            pack.subtitle.to_owned(),
+                                            FontId::proportional(12.0),
+                                            pal.text_secondary,
+                                            text_w,
+                                        );
+                                        let text_block_h = title_galley.size().y
+                                            + 3.0
+                                            + count_galley.size().y
+                                            + 7.0
+                                            + sub_galley.size().y;
+                                        let card_h = (pad_y * 2.0 + text_block_h.max(badge_sz)).ceil();
+
                                         let (rect, resp) = ui.allocate_exact_size(
-                                            vec2(ui.available_width(), 96.0),
+                                            vec2(card_w, card_h),
                                             Sense::click(),
                                         );
                                         let p = ui.painter();
                                         p.rect(
                                             rect,
-                                            8.0,
+                                            10.0,
                                             if resp.hovered() {
-                                                pal.hover
+                                                pal.chrome_hover
                                             } else {
-                                                pal.canvas
+                                                pal.chrome_surface
                                             },
                                             Stroke::new(
                                                 1.0,
                                                 if resp.hovered() {
-                                                    pal.accent
+                                                    hover_border
                                                 } else {
-                                                    pal.island_border
+                                                    pal.chrome_border
                                                 },
                                             ),
                                             StrokeKind::Inside,
                                         );
 
-                                        // Mini schematic preview badge on left of pack card
+                                        // Mini schematic preview tile vertically centered on left
                                         let badge = Rect::from_min_size(
-                                            rect.min + vec2(10.0, 14.0),
-                                            vec2(64.0, 68.0),
+                                            pos2(
+                                                (rect.left() + pad_x).round(),
+                                                (rect.center().y - badge_sz * 0.5).round(),
+                                            ),
+                                            vec2(badge_sz, badge_sz),
                                         );
                                         p.rect(
                                             badge,
-                                            6.0,
-                                            pal.island,
-                                            Stroke::new(1.0, pal.island_border),
+                                            8.0,
+                                            pal.sidebar,
+                                            Stroke::new(1.0, pal.sidebar_border),
                                             StrokeKind::Inside,
                                         );
                                         if let Some(sample) =
@@ -391,84 +546,100 @@ impl Library {
                                         {
                                             draw_mini_preview(
                                                 p,
-                                                badge.shrink(7.0),
+                                                badge.shrink(8.0),
                                                 &sample.elements,
                                                 dark,
                                             );
                                         }
 
-                                        let tx = badge.right() + 12.0;
-                                        p.text(
-                                            pos2(tx, rect.top() + 16.0),
-                                            Align2::LEFT_TOP,
-                                            pack.name,
-                                            FontId::proportional(14.5),
-                                            pal.text,
+                                        let tx = (rect.left() + text_x_off).round();
+                                        let mut ty = (rect.top() + pad_y).round();
+
+                                        // Subtle right chevron aligned with title
+                                        let chev_c = pos2(
+                                            rect.right() - 14.0,
+                                            ty + title_galley.size().y * 0.5,
                                         );
-                                        p.text(
-                                            pos2(tx, rect.top() + 36.0),
-                                            Align2::LEFT_TOP,
-                                            format!("{} components", pack.total_items()),
-                                            FontId::proportional(11.5),
-                                            pal.accent,
-                                        );
-                                        // Wrap subtitle neatly inside remaining width
-                                        let sub_galley = p.layout(
-                                            pack.subtitle.to_owned(),
-                                            FontId::proportional(11.0),
-                                            pal.text_muted,
-                                            (rect.right() - tx - 14.0).max(60.0),
-                                        );
-                                        p.galley(
-                                            pos2(tx, rect.top() + 54.0),
-                                            sub_galley,
-                                            pal.text_muted,
-                                        );
+                                        let chev_col = if resp.hovered() {
+                                            pal.text
+                                        } else {
+                                            pal.text_muted
+                                        };
+                                        p.add(Shape::line(
+                                            vec![
+                                                chev_c + vec2(-2.0, -3.5),
+                                                chev_c + vec2(2.0, 0.0),
+                                                chev_c + vec2(-2.0, 3.5),
+                                            ],
+                                            Stroke::new(1.25, chev_col),
+                                        ));
+
+                                        let title_h = title_galley.size().y;
+                                        p.galley(pos2(tx, ty), title_galley, pal.text);
+                                        ty = (ty + title_h + 3.0).round();
+
+                                        let count_h = count_galley.size().y;
+                                        p.galley(pos2(tx, ty), count_galley, pal.text_muted);
+                                        ty = (ty + count_h + 7.0).round();
+
+                                        p.galley(pos2(tx, ty), sub_galley, pal.text_secondary);
 
                                         if resp.clicked() {
                                             self.active_pack = Some(i);
                                         }
-                                        ui.add_space(6.0);
+                                        ui.add_space(8.0);
                                     }
                                 });
                         }
                     }
                     LibraryTab::Personal => {
                         ui.horizontal(|ui| {
-                            add = ui
-                                .add_enabled(!t.sel.is_empty(), Button::new("+ Add selection"))
-                                .clicked();
-                            import = ui.button("Import").clicked();
-                            export = ui
-                                .add_enabled(!self.items.is_empty(), Button::new("Export"))
-                                .clicked();
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if lib_action_button(ui, "+ Add selection", !t.sel.is_empty(), pal, hover_border) {
+                                add = true;
+                            }
+                            if lib_action_button(ui, "Import", true, pal, hover_border) {
+                                import = true;
+                            }
+                            if lib_action_button(ui, "Export", !self.items.is_empty(), pal, hover_border) {
+                                export = true;
+                            }
                         });
-                        ui.add_space(8.0);
+                        ui.add_space(12.0);
 
                         if self.items.is_empty() {
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(28.0);
-                                ui.label(
-                                    RichText::new("No personal items yet")
-                                        .color(pal.text_muted)
-                                        .size(13.0),
-                                );
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new("Select elements on the canvas and click \"+ Add selection\", or import an .excalidrawlib file.")
-                                        .small()
-                                        .color(pal.text_muted),
-                                );
-                            });
+                            Frame::new()
+                                .fill(pal.chrome_surface)
+                                .stroke(Stroke::new(1.0, pal.chrome_border))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(14, 18))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            RichText::new("No personal items yet")
+                                                .color(pal.text)
+                                                .size(13.0),
+                                        );
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            RichText::new("Select elements on the canvas and click \"+ Add selection\", or import an .excalidrawlib file.")
+                                                .size(12.0)
+                                                .color(pal.text_secondary),
+                                        );
+                                    });
+                                });
                         } else {
                             ScrollArea::vertical()
                                 .id_salt("personal-lib-scroll")
                                 .show(ui, |ui| {
                                     let cols = 2;
+                                    let gap = 8.0;
                                     let card_w =
-                                        ((ui.available_width() - 8.0) / cols as f32).max(100.0);
+                                        ((ui.available_width() - gap) / cols as f32).max(100.0);
                                     for row in (0..self.items.len()).step_by(cols) {
                                         ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = gap;
                                             for c in 0..cols {
                                                 let idx = row + c;
                                                 if idx >= self.items.len() {
@@ -476,42 +647,61 @@ impl Library {
                                                 }
                                                 let item = &self.items[idx];
                                                 let (rect, resp) = ui.allocate_exact_size(
-                                                    vec2(card_w, 82.0),
+                                                    vec2(card_w, 88.0),
                                                     Sense::click(),
                                                 );
                                                 let p = ui.painter();
                                                 p.rect(
                                                     rect,
-                                                    7.0,
+                                                    8.0,
                                                     if resp.hovered() {
-                                                        pal.hover
+                                                        pal.chrome_hover
                                                     } else {
-                                                        pal.canvas
+                                                        pal.chrome_surface
                                                     },
-                                                    Stroke::new(1.0, pal.island_border),
+                                                    Stroke::new(
+                                                        1.0,
+                                                        if resp.hovered() {
+                                                            hover_border
+                                                        } else {
+                                                            pal.chrome_border
+                                                        },
+                                                    ),
                                                     StrokeKind::Inside,
                                                 );
                                                 if let Some(els) = item["elements"].as_array() {
                                                     let preview_rect = Rect::from_min_max(
-                                                        rect.min + vec2(8.0, 6.0),
+                                                        rect.min + vec2(10.0, 8.0),
                                                         pos2(
-                                                            rect.right() - 8.0,
-                                                            rect.bottom() - 20.0,
+                                                            rect.right() - 10.0,
+                                                            rect.bottom() - 24.0,
                                                         ),
                                                     );
                                                     draw_mini_preview(p, preview_rect, els, dark);
                                                 }
                                                 let label =
                                                     item["name"].as_str().unwrap_or("Item");
-                                                p.text(
-                                                    pos2(rect.center().x, rect.bottom() - 5.0),
-                                                    Align2::CENTER_BOTTOM,
-                                                    label,
-                                                    FontId::proportional(10.5),
-                                                    pal.text_muted,
+                                                let lbl_col = if resp.hovered() {
+                                                    pal.text
+                                                } else {
+                                                    pal.text_secondary
+                                                };
+                                                let lbl_galley = p.layout_no_wrap(
+                                                    label.to_owned(),
+                                                    FontId::proportional(11.5),
+                                                    lbl_col,
+                                                );
+                                                let clip_p = p.with_clip_rect(rect.shrink2(vec2(6.0, 0.0)));
+                                                clip_p.galley(
+                                                    pos2(
+                                                        (rect.center().x - lbl_galley.size().x * 0.5).round(),
+                                                        (rect.bottom() - lbl_galley.size().y - 6.0).round(),
+                                                    ),
+                                                    lbl_galley,
+                                                    lbl_col,
                                                 );
                                                 let del_rect = Rect::from_min_size(
-                                                    pos2(rect.right() - 18.0, rect.top() + 2.0),
+                                                    pos2(rect.right() - 20.0, rect.top() + 4.0),
                                                     vec2(16.0, 16.0),
                                                 );
                                                 let del_clicked = resp.clicked()
@@ -523,7 +713,7 @@ impl Library {
                                                         del_rect.center(),
                                                         Align2::CENTER_CENTER,
                                                         "×",
-                                                        FontId::proportional(12.0),
+                                                        FontId::proportional(12.5),
                                                         pal.text_muted,
                                                     );
                                                 }
@@ -542,7 +732,7 @@ impl Library {
                                                 }
                                             }
                                         });
-                                        ui.add_space(4.0);
+                                        ui.add_space(6.0);
                                     }
                                 });
                         }
@@ -599,6 +789,56 @@ impl Library {
         }
         Ok(insert_payload)
     }
+}
+
+fn lib_action_button(
+    ui: &mut Ui,
+    label: &str,
+    enabled: bool,
+    pal: Palette,
+    hover_border: Color32,
+) -> bool {
+    let fg = if enabled {
+        pal.text
+    } else {
+        pal.text_muted.gamma_multiply(0.55)
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(12.0), fg);
+    let w = (galley.size().x + 18.0).ceil();
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(w, 28.0),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    let hovered = enabled && resp.hovered();
+    ui.painter().rect(
+        rect,
+        7.0,
+        if hovered {
+            pal.chrome_hover
+        } else {
+            pal.chrome_surface
+        },
+        Stroke::new(
+            1.0,
+            if hovered {
+                hover_border
+            } else {
+                pal.chrome_border
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        pos2(
+            (rect.center().x - galley.size().x * 0.5).round(),
+            (rect.center().y - galley.size().y * 0.5).round(),
+        ),
+        galley,
+        fg,
+    );
+    enabled && resp.clicked()
 }
 
 fn draw_mini_preview(p: &Painter, target: Rect, els: &[Value], dark: bool) {
