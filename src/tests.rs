@@ -147,3 +147,81 @@ fn selecting_text_or_gate_preserves_rounded_excalidraw_shapes() {
     assert_eq!(ed.roughness, 1);
     assert_eq!(ed.color, "#1e1e1e");
 }
+
+#[test]
+fn arrow_binding_orbits_smoothly_across_all_shapes() {
+    // 1. Rounded rectangle corner anchor sits closer to center than sharp rectangle corner!
+    let mut rounded = element("rectangle", pos2(0.0, 0.0), "#1e1e1e", 2.0, "transparent");
+    rounded["width"] = json!(100.0);
+    rounded["height"] = json!(100.0);
+    let mut sharp = rounded.clone();
+    sharp["roundness"] = Value::Null;
+    let diag = pos2(200.0, 200.0);
+    let a_round = bindings::anchor(&rounded, diag, 0.0);
+    let a_sharp = bindings::anchor(&sharp, diag, 0.0);
+    assert!(a_round.distance(pos2(50.0, 50.0)) < a_sharp.distance(pos2(50.0, 50.0)) - 3.0);
+
+    // 2. Diamond, Ellipse, and closed logic-gate polygon all bind & live-orbit accurately!
+    let mut t = Tab::new(1);
+    let mut ell = element("ellipse", pos2(0.0, 0.0), "#1e1e1e", 2.0, "transparent");
+    ell["width"] = json!(120.0);
+    ell["height"] = json!(80.0);
+    let mut dia = element("diamond", pos2(260.0, 0.0), "#1e1e1e", 2.0, "transparent");
+    dia["width"] = json!(100.0);
+    dia["height"] = json!(100.0);
+    t.elems_mut().push(ell);
+    t.elems_mut().push(dia);
+
+    let mut arrow = element("arrow", pos2(115.0, 40.0), "#1e1e1e", 2.0, "transparent");
+    set_points(&mut arrow, &[pos2(115.0, 40.0), pos2(265.0, 50.0)]);
+    t.elems_mut().push(arrow);
+    bindings::bind_new(&mut t, 2);
+    assert_eq!(t.elems()[2]["startBinding"]["elementId"], t.elems()[0]["id"]);
+    assert_eq!(t.elems()[2]["endBinding"]["elementId"], t.elems()[1]["id"]);
+
+    // Unbind start and move it above the diamond: diamond's bound end MUST live-orbit to top!
+    bindings::set_endpoint_binding(&mut t, 2, true, None, pos2(310.0, -140.0), pos2(310.0, 50.0), false);
+    set_points(&mut t.elems_mut()[2], &[pos2(310.0, -140.0), pos2(265.0, 50.0)]);
+    bindings::update_arrow_geometry(&mut t, 2);
+    let pts = points(&t.elems()[2]);
+    // Top apex of diamond is (310, 0); with 6px gap above it -> y ≈ -6, x ≈ 310!
+    assert!((pts[1].x - 310.0).abs() < 3.0);
+    assert!(pts[1].y < 2.0);
+}
+
+#[test]
+fn elbow_arrow_routes_orthogonally_and_switches_cleanly() {
+    let mut t = Tab::new(1);
+    let mut top_box = element("rectangle", pos2(0.0, 0.0), "#1e1e1e", 2.0, "transparent");
+    top_box["width"] = json!(120.0);
+    top_box["height"] = json!(60.0);
+    let mut bot_box = element("rectangle", pos2(80.0, 160.0), "#1e1e1e", 2.0, "transparent");
+    bot_box["width"] = json!(120.0);
+    bot_box["height"] = json!(60.0);
+    t.elems_mut().push(top_box);
+    t.elems_mut().push(bot_box);
+
+    let mut arrow = element("arrow", pos2(60.0, 62.0), "#1e1e1e", 2.0, "transparent");
+    set_points(&mut arrow, &[pos2(60.0, 62.0), pos2(140.0, 158.0)]);
+    t.elems_mut().push(arrow);
+    bindings::bind_new(&mut t, 2);
+
+    // Switch to Elbow -> must route 4 strictly orthogonal points (vertical Z-bend)!
+    bindings::apply_arrow_type(&mut t, 2, true, false);
+    let elbow_pts = points(&t.elems()[2]);
+    assert_eq!(elbow_pts.len(), 4);
+    for seg in elbow_pts.windows(2) {
+        let horiz = (seg[0].y - seg[1].y).abs() < 0.5;
+        let vert = (seg[0].x - seg[1].x).abs() < 0.5;
+        assert!(horiz || vert, "elbow segment not orthogonal: {:?}", seg);
+    }
+    // Rounded outline has extra smooth corner samples!
+    let rendered = paint::outline(&t.elems()[2]);
+    assert!(rendered.len() > elbow_pts.len());
+
+    // Switch back to Curved -> cleanly collapses back to 2 endpoints while keeping bindings!
+    bindings::apply_arrow_type(&mut t, 2, false, true);
+    assert_eq!(points(&t.elems()[2]).len(), 2);
+    assert!(t.elems()[2]["startBinding"]["elementId"].is_string());
+    assert!(t.elems()[2]["endBinding"]["elementId"].is_string());
+}

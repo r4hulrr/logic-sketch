@@ -124,6 +124,54 @@ pub fn smooth_curve(pts: &[Pos2]) -> Vec<Pos2> {
     out
 }
 
+/// Smoothly fillets interior corners of an orthogonal elbow arrow polyline (Excalidraw Elbow style).
+pub fn round_orthogonal_corners(pts: &[Pos2], max_radius: f32) -> Vec<Pos2> {
+    if pts.len() < 3 {
+        return pts.to_vec();
+    }
+    let mut out = Vec::with_capacity(pts.len() * 6);
+    out.push(pts[0]);
+    for i in 1..pts.len() - 1 {
+        let prev = pts[i - 1];
+        let curr = pts[i];
+        let next = pts[i + 1];
+        let v_in = curr - prev;
+        let v_out = next - curr;
+        let len_in = v_in.length();
+        let len_out = v_out.length();
+        if len_in < 1.0 || len_out < 1.0 {
+            out.push(curr);
+            continue;
+        }
+        let d_in = v_in / len_in;
+        let d_out = v_out / len_out;
+        // Skip rounding nearly-collinear segments.
+        if d_in.dot(d_out).abs() > 0.995 {
+            out.push(curr);
+            continue;
+        }
+        let rad = max_radius.min(len_in * 0.45).min(len_out * 0.45);
+        if rad < 1.0 {
+            out.push(curr);
+            continue;
+        }
+        let p0 = curr - d_in * rad;
+        let p2 = curr + d_out * rad;
+        out.push(p0);
+        let steps = 6;
+        for s in 1..=steps {
+            let t = s as f32 / steps as f32;
+            let inv = 1.0 - t;
+            let v = p0.to_vec2() * (inv * inv)
+                + curr.to_vec2() * (2.0 * inv * t)
+                + p2.to_vec2() * (t * t);
+            out.push(v.to_pos2());
+        }
+    }
+    out.push(*pts.last().unwrap());
+    out
+}
+
 /// Rough.js-inspired double-stroke organic path generator.
 /// Returns 1 stroke for roughness == 0 (Architect), or 2 subtle overlapping sketchy passes
 /// for roughness >= 1 (Artist / Cartoonist) — producing the exact Excalidraw look!

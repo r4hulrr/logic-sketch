@@ -31,14 +31,33 @@ pub fn outline(e: &Value) -> Vec<Pos2> {
     let pts = match kind(e) {
         "line" | "arrow" => {
             let raw = points(e);
-            if e["elbowed"] == true && raw.len() == 2 {
-                let mid_x = (raw[0].x + raw[1].x) * 0.5;
-                vec![
-                    raw[0],
-                    pos2(mid_x, raw[0].y),
-                    pos2(mid_x, raw[1].y),
-                    raw[1],
-                ]
+            if e["elbowed"] == true {
+                if raw.len() >= 3 {
+                    lines::round_orthogonal_corners(&raw, 12.0)
+                } else if raw.len() == 2 {
+                    let dx = (raw[1].x - raw[0].x).abs();
+                    let dy = (raw[1].y - raw[0].y).abs();
+                    let ortho = if dx >= dy {
+                        let mid_x = (raw[0].x + raw[1].x) * 0.5;
+                        vec![
+                            raw[0],
+                            pos2(mid_x, raw[0].y),
+                            pos2(mid_x, raw[1].y),
+                            raw[1],
+                        ]
+                    } else {
+                        let mid_y = (raw[0].y + raw[1].y) * 0.5;
+                        vec![
+                            raw[0],
+                            pos2(raw[0].x, mid_y),
+                            pos2(raw[1].x, mid_y),
+                            raw[1],
+                        ]
+                    };
+                    lines::round_orthogonal_corners(&ortho, 12.0)
+                } else {
+                    raw
+                }
             } else if rounded && raw.len() >= 3 {
                 lines::smooth_curve(&raw)
             } else {

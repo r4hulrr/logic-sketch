@@ -1067,16 +1067,25 @@ impl App {
                 });
         }
 
-        // Subtle Excalidraw helper hint centered right beneath toolbar (when canvas is empty or panning)
-        if !self.tabs[self.active].has_visible_elements() && !self.more_tools_open {
+        // Subtle Excalidraw helper hint centered right beneath toolbar
+        let arrow_binding_hint = self.editor.tool == "arrow"
+            || matches!(self.editor.gesture, editor::Gesture::DragPoint { .. });
+        if !self.more_tools_open
+            && (arrow_binding_hint || !self.tabs[self.active].has_visible_elements())
+        {
+            let hint_text = if arrow_binding_hint {
+                "Hold Ctrl to disable binding, or Alt to bind at a fixed point"
+            } else {
+                "To move canvas, hold Scroll wheel or Space while dragging, or use the hand tool"
+            };
             let hint_y = f.top() + 64.0;
             let painter = ctx.layer_painter(LayerId::new(Order::Middle, Id::new("canvas-hint")));
             painter.text(
                 pos2(f.center().x, hint_y),
                 Align2::CENTER_TOP,
-                "To move canvas, hold Scroll wheel or Space while dragging, or use the hand tool",
+                hint_text,
                 FontId::proportional(12.0),
-                pal.text_muted.gamma_multiply(0.72),
+                pal.text_muted.gamma_multiply(0.76),
             );
         }
 
@@ -1524,29 +1533,31 @@ impl App {
             }
         });
 
-        // Edges (Sharp / Round)
-        ui.add_space(8.0);
-        section_label(ui, "Edges", pal);
-        ui.horizontal(|ui| {
-            if icons::small_icon_button(ui, "sharp", "Sharp corners", !self.editor.rounded, pal)
-                .clicked()
-            {
-                self.editor.rounded = false;
-                self.apply_prop(|e| e["roundness"] = Value::Null);
-            }
-            if icons::small_icon_button(ui, "round", "Round corners", self.editor.rounded, pal)
-                .clicked()
-            {
-                self.editor.rounded = true;
-                self.apply_prop(|e| {
-                    e["roundness"] = if kind(e) == "rectangle" {
-                        json!({"type": 3})
-                    } else {
-                        json!({"type": 2})
-                    };
-                });
-            }
-        });
+        // Edges (Sharp / Round) — only shown for shapes/lines (arrows use Arrow type below, matching Excalidraw!)
+        if has_shape || !has_arrow {
+            ui.add_space(8.0);
+            section_label(ui, "Edges", pal);
+            ui.horizontal(|ui| {
+                if icons::small_icon_button(ui, "sharp", "Sharp corners", !self.editor.rounded, pal)
+                    .clicked()
+                {
+                    self.editor.rounded = false;
+                    self.apply_prop(|e| e["roundness"] = Value::Null);
+                }
+                if icons::small_icon_button(ui, "round", "Round corners", self.editor.rounded, pal)
+                    .clicked()
+                {
+                    self.editor.rounded = true;
+                    self.apply_prop(|e| {
+                        e["roundness"] = if kind(e) == "rectangle" {
+                            json!({"type": 3})
+                        } else {
+                            json!({"type": 2})
+                        };
+                    });
+                }
+            });
+        }
         }
 
         // Arrow type & Arrowheads
@@ -1554,25 +1565,45 @@ impl App {
             ui.add_space(8.0);
             section_label(ui, "Arrow type", pal);
             ui.horizontal(|ui| {
-                if pill_btn(ui, "Straight", !self.editor.elbowed && !self.editor.rounded, pal) {
-                    self.editor.elbowed = false;
-                    self.editor.rounded = false;
-                    self.apply_prop(|e| {
-                        e["elbowed"] = json!(false);
-                        e["roundness"] = Value::Null;
-                    });
+                let mut switch_arrow: Option<(bool, bool)> = None;
+                if pill_btn(
+                    ui,
+                    "Straight",
+                    !self.editor.elbowed && !self.editor.arrow_curved,
+                    pal,
+                ) {
+                    switch_arrow = Some((false, false));
                 }
-                if pill_btn(ui, "Curved", !self.editor.elbowed && self.editor.rounded, pal) {
-                    self.editor.elbowed = false;
-                    self.editor.rounded = true;
-                    self.apply_prop(|e| {
-                        e["elbowed"] = json!(false);
-                        e["roundness"] = json!({"type": 2});
-                    });
+                if pill_btn(
+                    ui,
+                    "Curved",
+                    !self.editor.elbowed && self.editor.arrow_curved,
+                    pal,
+                ) {
+                    switch_arrow = Some((false, true));
                 }
                 if pill_btn(ui, "Elbow", self.editor.elbowed, pal) {
-                    self.editor.elbowed = true;
-                    self.apply_prop(|e| e["elbowed"] = json!(true));
+                    switch_arrow = Some((true, false));
+                }
+                if let Some((elbowed, curved)) = switch_arrow {
+                    self.editor.elbowed = elbowed;
+                    self.editor.arrow_curved = curved;
+                    let sel = self.tabs[self.active].sel.clone();
+                    if !sel.is_empty() {
+                        self.tabs[self.active].checkpoint();
+                        for idx in sel {
+                            if kind(&self.tabs[self.active].elems()[idx]) == "arrow"
+                                && self.tabs[self.active].elems()[idx]["locked"] != true
+                            {
+                                bindings::apply_arrow_type(
+                                    &mut self.tabs[self.active],
+                                    idx,
+                                    elbowed,
+                                    curved,
+                                );
+                            }
+                        }
+                    }
                 }
             });
 

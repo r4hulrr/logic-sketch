@@ -43,6 +43,10 @@ pub enum Gesture {
         index: usize,
         point_idx: usize,
     },
+    DragElbowSegment {
+        index: usize,
+        seg_idx: usize,
+    },
     Erase {
         trail: Vec<Pos2>,
         marked: Vec<usize>,
@@ -80,6 +84,7 @@ pub struct Editor {
     pub text_align: &'static str,
     pub start_arrowhead: Option<&'static str>,
     pub end_arrowhead: Option<&'static str>,
+    pub arrow_curved: bool,
     pub elbowed: bool,
 
     pub gesture: Gesture,
@@ -113,6 +118,7 @@ impl Default for Editor {
             text_align: "left",
             start_arrowhead: None,
             end_arrowhead: Some("arrow"),
+            arrow_curved: true,
             elbowed: false,
 
             gesture: Gesture::Idle,
@@ -193,6 +199,7 @@ impl Editor {
                 _ => None,
             };
             self.elbowed = e["elbowed"] == true;
+            self.arrow_curved = !self.elbowed && is_rounded(e);
         }
     }
 
@@ -307,7 +314,16 @@ impl Editor {
         }
     }
 
-    fn start_pointer(&mut self, t: &mut Tab, w: Pos2, pos: Pos2, r: Rect, shift: bool) {
+    fn start_pointer(
+        &mut self,
+        t: &mut Tab,
+        w: Pos2,
+        pos: Pos2,
+        r: Rect,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+    ) {
         self.context_menu_pos = None;
         self.snap_guides.clear();
         self.bind_hover = None;
@@ -333,34 +349,64 @@ impl Editor {
         }
 
         if self.tool == "select" {
-            // 1. Check arrow/line vertex or midpoint handles if single linear element selected.
+            // 1. Check arrow/line vertex, elbow-segment, or midpoint handles if single linear element selected.
             if t.sel.len() == 1 {
                 let i = t.sel[0];
                 if visible(&t.elems()[i]) && t.elems()[i]["locked"] != true {
                     if matches!(kind(&t.elems()[i]), "arrow" | "line") {
                         let pts = points(&t.elems()[i]);
-                        for (pi, wp) in pts.iter().enumerate() {
-                            if world_to_screen(*wp, r, t).distance(pos) < 8.5 {
-                                t.checkpoint();
-                                self.gesture = Gesture::DragPoint {
-                                    index: i,
-                                    point_idx: pi,
-                                };
-                                return;
+                        let is_elbow = t.elems()[i]["elbowed"] == true;
+                        if is_elbow && pts.len() >= 2 {
+                            // Check start and end endpoints first
+                            for pi in [0, pts.len() - 1] {
+                                if world_to_screen(pts[pi], r, t).distance(pos) < 9.5 {
+                                    t.checkpoint();
+                                    self.gesture = Gesture::DragPoint {
+                                        index: i,
+                                        point_idx: pi,
+                                    };
+                                    return;
+                                }
                             }
-                        }
-                        // Midpoint insert handle (lets user bend a 2-point arrow into a curved arrow!)
-                        if pts.len() == 2 {
-                            let mid = pts[0].lerp(pts[1], 0.5);
-                            if world_to_screen(mid, r, t).distance(pos) < 8.0 {
-                                t.checkpoint();
-                                let new_pts = vec![pts[0], mid, pts[1]];
-                                set_points(&mut t.elems_mut()[i], &new_pts);
-                                self.gesture = Gesture::DragPoint {
-                                    index: i,
-                                    point_idx: 1,
-                                };
-                                return;
+                            // Check interior orthogonal segment slide handles
+                            if pts.len() >= 4 {
+                                for seg_idx in 1..pts.len() - 2 {
+                                    let a = world_to_screen(pts[seg_idx], r, t);
+                                    let b = world_to_screen(pts[seg_idx + 1], r, t);
+                                    if a.distance(b) > 14.0 && a.lerp(b, 0.5).distance(pos) < 8.5 {
+                                        t.checkpoint();
+                                        self.gesture = Gesture::DragElbowSegment {
+                                            index: i,
+                                            seg_idx,
+                                        };
+                                        return;
+                                    }
+                                }
+                            }
+                        } else {
+                            for (pi, wp) in pts.iter().enumerate() {
+                                if world_to_screen(*wp, r, t).distance(pos) < 9.5 {
+                                    t.checkpoint();
+                                    self.gesture = Gesture::DragPoint {
+                                        index: i,
+                                        point_idx: pi,
+                                    };
+                                    return;
+                                }
+                            }
+                            // Midpoint insert handle (lets user bend a 2-point arrow into a curved arrow!)
+                            if pts.len() == 2 {
+                                let mid = pts[0].lerp(pts[1], 0.5);
+                                if world_to_screen(mid, r, t).distance(pos) < 8.5 {
+                                    t.checkpoint();
+                                    let new_pts = vec![pts[0], mid, pts[1]];
+                                    set_points(&mut t.elems_mut()[i], &new_pts);
+                                    self.gesture = Gesture::DragPoint {
+                                        index: i,
+                                        point_idx: 1,
+                                    };
+                                    return;
+                                }
                             }
                         }
                     }
@@ -503,6 +549,11 @@ impl Editor {
                     .map(|s| json!(s))
                     .unwrap_or(Value::Null);
                 e["elbowed"] = json!(self.elbowed);
+                e["roundness"] = if self.elbowed || self.arrow_curved {
+                    json!({"type": 2})
+                } else {
+                    Value::Null
+                };
             }
             if self.tool == "text" {
                 e["fontFamily"] = json!(self.font_family);
@@ -518,6 +569,20 @@ impl Editor {
                     self.tool = "select";
                 }
             } else {
+                if self.tool == "arrow" && !ctrl {
+                    if let Some(target_idx) = bindings::find_bind_target(t, start, Some(i)) {
+                        bindings::set_endpoint_binding(
+                            t,
+                            i,
+                            true,
+                            Some(target_idx),
+                            start,
+                            start,
+                            alt,
+                        );
+                        self.bind_hover = Some(target_idx);
+                    }
+                }
                 self.gesture = Gesture::Draw { index: i, start };
             }
         }
@@ -651,12 +716,42 @@ impl Editor {
             if self.edit.is_some() {
                 self.commit_text_edit(t);
             } else {
-                self.start_pointer(t, w, pos, r, shift);
+                self.start_pointer(t, w, pos, r, shift, ctrl, alt);
             }
         }
 
-        // Double-click in Select mode: edit text, add/edit bound text in shape/arrow, or create text on empty canvas!
+        // Double-click in Select mode: toggle arrowhead on endpoint handle, edit text,
+        // add/edit bound text in shape/arrow, or create text on empty canvas!
         if interactive && response.double_clicked() && self.tool == "select" && self.edit.is_none() {
+            // Check double-click on selected arrow's start/end handle to toggle its arrowhead (Excalidraw behavior)
+            let mut toggled_head = false;
+            if t.sel.len() == 1 {
+                let i = t.sel[0];
+                if visible(&t.elems()[i]) && kind(&t.elems()[i]) == "arrow" && t.elems()[i]["locked"] != true {
+                    let pts = points(&t.elems()[i]);
+                    if pts.len() >= 2 {
+                        let on_start = world_to_screen(pts[0], r, t).distance(pos) < 10.5;
+                        let on_end =
+                            world_to_screen(*pts.last().unwrap(), r, t).distance(pos) < 10.5;
+                        if on_start || on_end {
+                            t.checkpoint();
+                            let key = if on_start { "startArrowhead" } else { "endArrowhead" };
+                            let next = if t.elems()[i][key].is_null() {
+                                json!("arrow")
+                            } else {
+                                Value::Null
+                            };
+                            t.elems_mut()[i][key] = next;
+                            touch(&mut t.elems_mut()[i]);
+                            let snap = t.elems()[i].clone();
+                            self.sync_from_element(&snap);
+                            self.gesture = Gesture::Idle;
+                            toggled_head = true;
+                        }
+                    }
+                }
+            }
+            if !toggled_head {
             let hit_el = t
                 .elems()
                 .iter()
@@ -686,6 +781,7 @@ impl Editor {
                 t.elems_mut().push(e);
                 t.sel = vec![idx];
                 self.begin_text_edit(t, idx, None, true);
+            }
             }
         }
 
@@ -722,6 +818,16 @@ impl Editor {
                         if !*checkpointed {
                             t.checkpoint();
                             *checkpointed = true;
+                            // Detach any moved arrow from shapes that are NOT moving along with it
+                            let moving_ids: Vec<String> = original
+                                .iter()
+                                .filter_map(|(idx, _)| t.elems()[*idx]["id"].as_str().map(String::from))
+                                .collect();
+                            for (idx, _) in original.iter() {
+                                if kind(&t.elems()[*idx]) == "arrow" {
+                                    bindings::unbind_arrow_from_stationary(t, *idx, &moving_ids);
+                                }
+                            }
                         }
                         self.snap_guides.clear();
                         if self.grid {
@@ -797,16 +903,77 @@ impl Editor {
                         target = pos2((target.x / 20.0).round() * 20.0, (target.y / 20.0).round() * 20.0);
                     }
                     let mut pts = points(&t.elems()[idx]);
+                    let last = pts.len().saturating_sub(1);
                     if pi < pts.len() {
-                        pts[pi] = target;
-                        set_points(&mut t.elems_mut()[idx], &pts);
-                        if kind(&t.elems()[idx]) == "arrow" && (pi == 0 || pi == pts.len() - 1) {
-                            self.bind_hover = bindings::find_bind_target(t, target, Some(idx));
-                        }
-                        if let Some(txt) = t.bound_text_of(idx) {
-                            bindings::sync_bound_text_position(t, idx, txt);
+                        let is_arrow = kind(&t.elems()[idx]) == "arrow";
+                        let is_elbow = is_arrow && t.elems()[idx]["elbowed"] == true;
+                        if is_arrow && (pi == 0 || pi == last) {
+                            let is_start = pi == 0;
+                            if is_elbow {
+                                // Collapse temporarily to 2 points so update_arrow_geometry cleanly re-routes
+                                let other = if is_start { pts[last] } else { pts[0] };
+                                let pair = if is_start { [target, other] } else { [other, target] };
+                                set_points(&mut t.elems_mut()[idx], &pair);
+                                let target_shape = if ctrl {
+                                    None
+                                } else {
+                                    bindings::find_bind_target(t, target, Some(idx))
+                                };
+                                self.bind_hover = target_shape;
+                                bindings::set_endpoint_binding(
+                                    t,
+                                    idx,
+                                    is_start,
+                                    target_shape,
+                                    target,
+                                    other,
+                                    alt,
+                                );
+                                bindings::update_arrow_geometry(t, idx);
+                                // Keep DragPoint's point_idx pointing to the updated end index if routed length changed
+                                let new_len = points(&t.elems()[idx]).len();
+                                *point_idx = if is_start { 0 } else { new_len.saturating_sub(1) };
+                            } else {
+                                let other = if is_start { pts[last] } else { pts[0] };
+                                pts[pi] = target;
+                                set_points(&mut t.elems_mut()[idx], &pts);
+                                let target_shape = if ctrl {
+                                    None
+                                } else {
+                                    bindings::find_bind_target(t, target, Some(idx))
+                                };
+                                self.bind_hover = target_shape;
+                                bindings::set_endpoint_binding(
+                                    t,
+                                    idx,
+                                    is_start,
+                                    target_shape,
+                                    target,
+                                    other,
+                                    alt,
+                                );
+                                // Live-orbit the opposite bound endpoint AND snap this endpoint cleanly!
+                                bindings::update_arrow_geometry(t, idx);
+                            }
+                        } else {
+                            pts[pi] = target;
+                            set_points(&mut t.elems_mut()[idx], &pts);
+                            if is_arrow {
+                                // Live-update bound endpoints so they follow curved bend direction!
+                                bindings::update_arrow_geometry(t, idx);
+                            } else if let Some(txt) = t.bound_text_of(idx) {
+                                bindings::sync_bound_text_position(t, idx, txt);
+                            }
                         }
                     }
+                }
+                Gesture::DragElbowSegment { index, seg_idx } => {
+                    let idx = *index;
+                    let mut target = w;
+                    if self.grid {
+                        target = pos2((target.x / 20.0).round() * 20.0, (target.y / 20.0).round() * 20.0);
+                    }
+                    bindings::drag_elbow_segment(t, idx, *seg_idx, target);
                 }
                 Gesture::Rotate { index } => {
                     let idx = *index;
@@ -841,8 +1008,48 @@ impl Editor {
                     }
                     match elem_kind.as_str() {
                         "arrow" => {
-                            self.bind_hover = bindings::find_bind_target(t, end, Some(idx));
+                            let end_target = if ctrl {
+                                None
+                            } else {
+                                bindings::find_bind_target(t, end, Some(idx))
+                            };
+                            self.bind_hover = end_target;
+                            // Reset to [s0, end] before live-binding & orbiting/routing both ends!
                             set_points(&mut t.elems_mut()[idx], &[s0, end]);
+                            // If Ctrl is now pressed during draw, clear startBinding too so user has full freedom
+                            if ctrl {
+                                bindings::set_endpoint_binding(t, idx, true, None, s0, end, false);
+                            } else if t.elems()[idx]["startBinding"]["elementId"].is_string() {
+                                // Re-evaluate start focus/fixedPoint smoothly while aiming toward `end`
+                                let start_id = t.elems()[idx]["startBinding"]["elementId"]
+                                    .as_str()
+                                    .map(String::from);
+                                if let Some(sid) = start_id {
+                                    if let Some(sn) = t.elems().iter().position(|el| {
+                                        visible(el) && el["id"].as_str() == Some(sid.as_str())
+                                    }) {
+                                        bindings::set_endpoint_binding(
+                                            t,
+                                            idx,
+                                            true,
+                                            Some(sn),
+                                            s0,
+                                            end,
+                                            alt,
+                                        );
+                                    }
+                                }
+                            }
+                            bindings::set_endpoint_binding(
+                                t,
+                                idx,
+                                false,
+                                end_target,
+                                end,
+                                s0,
+                                alt,
+                            );
+                            bindings::update_arrow_geometry(t, idx);
                         }
                         "line" => set_points(&mut t.elems_mut()[idx], &[s0, end]),
                         "freedraw" => {
@@ -1023,20 +1230,28 @@ impl Editor {
             }
         }
 
-        // Draw arrow binding hover highlight halo around target shape!
+        // Draw shape-hugging Excalidraw sky-blue binding contour around ANY target shape!
+        // Works for rounded rects, sharp rects, diamonds, ellipses, closed logic-gate polygons, text, images.
         if let Some(target_idx) = self.bind_hover {
             if let Some(target_el) = t.elems().get(target_idx) {
-                let b = box_of(target_el).expand(7.0 / t.zoom);
-                let sr = Rect::from_two_pos(
-                    world_to_screen(b.min, r, t),
-                    world_to_screen(b.max, r, t),
-                );
-                p.rect_stroke(
-                    sr,
-                    8.0,
-                    Stroke::new(2.5, pal.accent.gamma_multiply(0.55)),
-                    StrokeKind::Middle,
-                );
+                let mut contour: Vec<Pos2> = outline(target_el)
+                    .into_iter()
+                    .map(|pt| world_to_screen(pt, r, t))
+                    .collect();
+                if contour.len() >= 2 {
+                    if contour.first() != contour.last() {
+                        contour.push(contour[0]);
+                    }
+                    let bind_blue = Color32::from_rgb(77, 171, 247); // Excalidraw #4dabf7
+                    p.add(Shape::line(
+                        contour.clone(),
+                        Stroke::new(6.5, bind_blue.gamma_multiply(0.24)),
+                    ));
+                    p.add(Shape::line(
+                        contour,
+                        Stroke::new(2.0, bind_blue.gamma_multiply(0.92)),
+                    ));
+                }
             }
         }
 
@@ -1057,18 +1272,84 @@ impl Editor {
                         let locked = e["locked"] == true;
                         if matches!(kind(e), "arrow" | "line") && !locked {
                             let pts = points(e);
-                            for wp in &pts {
-                                let sp = world_to_screen(*wp, r, t);
-                                p.circle(sp, 5.0, pal.canvas, Stroke::new(1.5, pal.selection));
+                            let is_elbow = e["elbowed"] == true;
+
+                            // Draw subtle Excalidraw dashed binding tether lines for bound arrow endpoints
+                            if kind(e) == "arrow" {
+                                for is_start in [true, false] {
+                                    if let Some((ep, perim)) = bindings::binding_tether(t, idx, is_start) {
+                                        let sp0 = world_to_screen(ep, r, t);
+                                        let sp1 = world_to_screen(perim, r, t);
+                                        if sp0.distance(sp1) > 4.0 {
+                                            p.extend(Shape::dashed_line(
+                                                &[sp0, sp1],
+                                                Stroke::new(1.2, pal.selection.gamma_multiply(0.7)),
+                                                4.0,
+                                                3.5,
+                                            ));
+                                            p.circle(
+                                                sp1,
+                                                3.0,
+                                                pal.canvas,
+                                                Stroke::new(1.2, pal.selection.gamma_multiply(0.85)),
+                                            );
+                                        }
+                                    }
+                                }
                             }
-                            if pts.len() == 2 {
-                                let mid = world_to_screen(pts[0].lerp(pts[1], 0.5), r, t);
-                                p.circle(
-                                    mid,
-                                    4.0,
-                                    pal.selection.gamma_multiply(0.45),
-                                    Stroke::new(1.0, pal.selection),
-                                );
+
+                            if is_elbow && pts.len() >= 2 {
+                                // Start & end circular handles (with hover halo)
+                                for pi in [0, pts.len() - 1] {
+                                    let sp = world_to_screen(pts[pi], r, t);
+                                    if sp.distance(pos) < 10.0 {
+                                        p.circle_filled(sp, 8.5, pal.selection.gamma_multiply(0.24));
+                                    }
+                                    p.circle(sp, 5.0, pal.canvas, Stroke::new(1.5, pal.selection));
+                                }
+                                // Interior orthogonal segment slide handles
+                                if pts.len() >= 4 {
+                                    for seg_idx in 1..pts.len() - 2 {
+                                        let a = world_to_screen(pts[seg_idx], r, t);
+                                        let b = world_to_screen(pts[seg_idx + 1], r, t);
+                                        if a.distance(b) > 14.0 {
+                                            let mid = a.lerp(b, 0.5);
+                                            if mid.distance(pos) < 9.0 {
+                                                p.circle_filled(
+                                                    mid,
+                                                    7.5,
+                                                    pal.selection.gamma_multiply(0.24),
+                                                );
+                                            }
+                                            p.circle(
+                                                mid,
+                                                4.2,
+                                                pal.selection.gamma_multiply(0.55),
+                                                Stroke::new(1.2, pal.selection),
+                                            );
+                                        }
+                                    }
+                                }
+                            } else {
+                                for wp in &pts {
+                                    let sp = world_to_screen(*wp, r, t);
+                                    if sp.distance(pos) < 10.0 {
+                                        p.circle_filled(sp, 8.5, pal.selection.gamma_multiply(0.24));
+                                    }
+                                    p.circle(sp, 5.0, pal.canvas, Stroke::new(1.5, pal.selection));
+                                }
+                                if pts.len() == 2 {
+                                    let mid = world_to_screen(pts[0].lerp(pts[1], 0.5), r, t);
+                                    if mid.distance(pos) < 9.0 {
+                                        p.circle_filled(mid, 7.5, pal.selection.gamma_multiply(0.24));
+                                    }
+                                    p.circle(
+                                        mid,
+                                        4.0,
+                                        pal.selection.gamma_multiply(0.45),
+                                        Stroke::new(1.0, pal.selection),
+                                    );
+                                }
                             }
                         } else {
                             let h = handles(e, r, t);
@@ -1174,7 +1455,8 @@ impl Editor {
                     }
                     touch(e);
                     if k == "arrow" {
-                        bindings::bind_new(t, index);
+                        // Geometry & bindings were already updated live (respecting Ctrl/Alt).
+                        bindings::update_arrow_geometry(t, index);
                     }
                     if !self.sticky && self.tool != "freedraw" {
                         self.tool = "select";
@@ -1183,8 +1465,11 @@ impl Editor {
                 Gesture::DragPoint { index, .. } => {
                     touch(&mut t.elems_mut()[index]);
                     if kind(&t.elems()[index]) == "arrow" {
-                        bindings::bind_new(t, index);
+                        bindings::update_arrow_geometry(t, index);
                     }
+                }
+                Gesture::DragElbowSegment { index, .. } => {
+                    touch(&mut t.elems_mut()[index]);
                 }
                 Gesture::Resize { index, .. } | Gesture::Rotate { index } => {
                     touch(&mut t.elems_mut()[index]);
@@ -1328,6 +1613,21 @@ impl Editor {
                 Gesture::Pan | Gesture::Rotate { .. } | Gesture::DragPoint { .. } => {
                     CursorIcon::Grabbing
                 }
+                Gesture::DragElbowSegment { index, seg_idx } => {
+                    let pts = t
+                        .elems()
+                        .get(*index)
+                        .map(points)
+                        .unwrap_or_default();
+                    if *seg_idx + 1 < pts.len()
+                        && (pts[*seg_idx].x - pts[*seg_idx + 1].x).abs()
+                            < (pts[*seg_idx].y - pts[*seg_idx + 1].y).abs()
+                    {
+                        CursorIcon::ResizeHorizontal
+                    } else {
+                        CursorIcon::ResizeVertical
+                    }
+                }
                 Gesture::Move { .. } => CursorIcon::Move,
                 Gesture::Resize { index, handle, .. } => {
                     let angle = t
@@ -1351,14 +1651,39 @@ impl Editor {
                                     if visible(e) && e["locked"] != true {
                                         if matches!(kind(e), "arrow" | "line") {
                                             let pts = points(e);
-                                            let on_pt = pts.iter().any(|wp| {
-                                                world_to_screen(*wp, r, t).distance(pos) < 8.5
-                                            }) || (pts.len() == 2
-                                                && world_to_screen(pts[0].lerp(pts[1], 0.5), r, t)
-                                                    .distance(pos)
-                                                    < 8.0);
-                                            if on_pt {
-                                                icon = CursorIcon::Grab;
+                                            let is_elbow = e["elbowed"] == true;
+                                            if is_elbow && pts.len() >= 2 {
+                                                let on_end = [0, pts.len() - 1].iter().any(|&pi| {
+                                                    world_to_screen(pts[pi], r, t).distance(pos) < 9.5
+                                                });
+                                                if on_end {
+                                                    icon = CursorIcon::Grab;
+                                                } else if pts.len() >= 4 {
+                                                    for seg_idx in 1..pts.len() - 2 {
+                                                        let a = world_to_screen(pts[seg_idx], r, t);
+                                                        let b = world_to_screen(pts[seg_idx + 1], r, t);
+                                                        if a.distance(b) > 14.0
+                                                            && a.lerp(b, 0.5).distance(pos) < 8.5
+                                                        {
+                                                            icon = if (a.x - b.x).abs() < (a.y - b.y).abs() {
+                                                                CursorIcon::ResizeHorizontal
+                                                            } else {
+                                                                CursorIcon::ResizeVertical
+                                                            };
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                let on_pt = pts.iter().any(|wp| {
+                                                    world_to_screen(*wp, r, t).distance(pos) < 9.5
+                                                }) || (pts.len() == 2
+                                                    && world_to_screen(pts[0].lerp(pts[1], 0.5), r, t)
+                                                        .distance(pos)
+                                                        < 8.5);
+                                                if on_pt {
+                                                    icon = CursorIcon::Grab;
+                                                }
                                             }
                                         } else {
                                             let h = handles(e, r, t);
