@@ -1,10 +1,13 @@
 use crate::{
+    connect::{self, *},
     paint::{hit, is_closed_polyline, outline},
+    route,
     scene::*,
+    transform::world_box,
 };
 use eframe::egui::*;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const DEFAULT_GAP: f32 = 6.0;
 
@@ -58,11 +61,12 @@ pub fn bindable(e: &Value) -> bool {
     if !visible(e) {
         return false;
     }
-    if matches!(
-        kind(e),
-        "rectangle" | "diamond" | "ellipse" | "image" | "text"
-    ) {
+    if matches!(kind(e), "rectangle" | "diamond" | "ellipse" | "image") {
         return true;
+    }
+    // Labels inside a group belong to the component; arrows must never grab them.
+    if kind(e) == "text" {
+        return e["groupIds"].as_array().is_none_or(|g| g.is_empty());
     }
     kind(e) == "line" && is_closed_polyline(&points(e))
 }
@@ -386,7 +390,11 @@ pub fn anchor_from_fixed_point(shape: &Value, fp: [f32; 2], gap: f32) -> (Pos2, 
         r.top() + fp[1].clamp(0.0, 1.0) * r.height(),
     );
     let world_raw = rotate(local, r.center(), a);
-    let (perim_pt, normal, _) = closest_on_perimeter(shape, world_raw);
+    let (perim_pt, mut normal, _) = closest_on_perimeter(shape, world_raw);
+    // Side anchors face straight out, also on the corner of a diamond.
+    if connect::SIDES.iter().any(|s| (s[0] - fp[0]).abs() + (s[1] - fp[1]).abs() < 0.001) {
+        normal = rotate(pos2(fp[0] - 0.5, fp[1] - 0.5) * 2.0, Pos2::ZERO, a).to_vec2();
+    }
     (perim_pt + normal * gap, normal, perim_pt)
 }
 
@@ -403,11 +411,10 @@ fn read_fixed_point(binding: &Value) -> Option<[f32; 2]> {
 /// binding tether indicator when a bound arrow is selected.
 pub fn binding_tether(t: &Tab, arrow_idx: usize, is_start: bool) -> Option<(Pos2, Pos2)> {
     let e = t.elems().get(arrow_idx)?;
-    if kind(e) != "arrow" {
+    if !is_connector(e) {
         return None;
     }
-    let key = if is_start { "startBinding" } else { "endBinding" };
-    let binding = &e[key];
+    let binding = &e[binding_key(is_start)];
     let target_id = binding["elementId"].as_str()?;
     let target = t
         .elems()
@@ -516,24 +523,47 @@ pub fn set_endpoint_binding(
     }
 }
 
-/// Detaches any binding on `arrow_idx` whose target shape is NOT in `moving_ids`
-/// (used when the user grabs and drags an arrow's body away on its own).
-pub fn unbind_arrow_from_stationary(t: &mut Tab, arrow_idx: usize, moving_ids: &[String]) {
-    let arrow_id = match t.elems()[arrow_idx]["id"].as_str() {
-        Some(s) => s.to_owned(),
-        None => return,
-    };
-    for key in ["startBinding", "endBinding"] {
-        let target_id = t.elems()[arrow_idx][key]["elementId"]
-            .as_str()
-            .map(String::from);
-        if let Some(tid) = target_id {
-            if !moving_ids.iter().any(|m| m == &tid) {
-                t.elems_mut()[arrow_idx][key] = Value::Null;
-                remove_arrow_ref_from_shape(t, &tid, &arrow_id);
+/// Prepares a set of elements for being moved together, so connections survive the move:
+/// connectors between two moving things travel along, connectors that also hold on to something
+/// stationary stay attached and stretch, and connectors moved on their own let go.
+pub fn prepare_move(t: &mut Tab, moving: &mut Vec<usize>) {
+    let ids: HashSet<String> = moving
+        .iter()
+        .filter_map(|&i| t.elems()[i]["id"].as_str().map(String::from))
+        .collect();
+    let only_connectors = moving.iter().all(|&i| {
+        is_connector(&t.elems()[i]) || t.elems()[i]["containerId"].is_string()
+    });
+    let mut dropped: HashSet<String> = HashSet::new();
+    for i in 0..t.elems().len() {
+        let e = &t.elems()[i];
+        if !visible(e) || !is_connector(e) || !is_attached(e) {
+            continue;
+        }
+        // Some(true) = attached to something moving, Some(false) = to something stationary.
+        let ends = [true, false].map(|s| attached_id(e, s).map(|id| ids.contains(id)));
+        let selected = moving.contains(&i);
+        if ends == [Some(true), Some(true)] {
+            if !selected {
+                moving.push(i);
+            }
+        } else if selected && ends.contains(&Some(false)) {
+            if only_connectors {
+                for (is_start, end) in [(true, ends[0]), (false, ends[1])] {
+                    if end == Some(false) {
+                        connect::attach(t, i, is_start, None, Pos2::ZERO, Pos2::ZERO);
+                    }
+                }
+            } else {
+                dropped.extend(e["id"].as_str().map(String::from));
             }
         }
     }
+    moving.retain(|&i| {
+        let e = &t.elems()[i];
+        let held = |k: &str| e[k].as_str().is_some_and(|id| dropped.contains(id));
+        !held("id") && !held("containerId")
+    });
 }
 
 /// Computes an obstacle-aware 90° orthogonal polyline between `start` and `end`,
@@ -682,31 +712,170 @@ fn simplify_orthogonal(pts: &mut Vec<Pos2>) {
     }
 }
 
-/// Resolves both endpoints of an arrow (respecting `fixedPoint`, `focus`, live orbiting,
-/// and orthogonal elbow routing) and writes updated `points` back onto the arrow element.
-pub fn update_arrow_geometry(t: &mut Tab, arrow_idx: usize) {
-    let lookup: HashMap<String, usize> = t
-        .elems()
-        .iter()
-        .enumerate()
-        .filter_map(|(i, e)| {
-            if visible(e) {
-                Some((e["id"].as_str()?.to_string(), i))
-            } else {
-                None
-            }
-        })
-        .collect();
-    update_arrow_geometry_with_lookup(t, arrow_idx, &lookup);
+/// Lookups shared while re-computing one or more connectors.
+pub struct Ctx {
+    lookup: HashMap<String, usize>,
+    obstacles: Vec<Rect>,
+    /// Connectors about to be re-routed in the same pass; their current paths are stale.
+    pending: HashSet<usize>,
 }
 
-fn update_arrow_geometry_with_lookup(
-    t: &mut Tab,
-    arrow_idx: usize,
-    lookup: &HashMap<String, usize>,
-) {
-    let e = &t.elems()[arrow_idx];
-    if kind(e) != "arrow" || !visible(e) {
+impl Ctx {
+    pub fn new(t: &Tab) -> Self {
+        Self {
+            lookup: index_by_id(t),
+            obstacles: connect::obstacles(t),
+            pending: HashSet::new(),
+        }
+    }
+}
+
+struct EndPoint {
+    pos: Pos2,
+    normal: Option<Vec2>,
+    /// Outline of the attached shape or component, for the fallback router.
+    area: Option<Rect>,
+}
+
+/// Where one end of connector `idx` is held, or `None` if it is free.
+fn resolve_end(t: &Tab, ctx: &Ctx, idx: usize, is_start: bool, aim: Pos2) -> Option<EndPoint> {
+    let e = &t.elems()[idx];
+    let link = meta(e, end_key(is_start));
+    if let Some(id) = link["pin"].as_str() {
+        let pin = pin_by_id(t, *ctx.lookup.get(id)?, link["tip"].as_u64().unwrap_or(0) as usize)?;
+        return Some(EndPoint { pos: pin.pos, normal: Some(pin.dir), area: None });
+    }
+    if let Some(id) = link["wire"].as_str() {
+        let host = &t.elems()[*ctx.lookup.get(id)?];
+        let at = pos2(link["at"][0].as_f64()? as f32, link["at"][1].as_f64()? as f32);
+        let (pos, _) = closest_on_path(&outline(host), at);
+        return Some(EndPoint { pos, normal: None, area: None });
+    }
+    let b = &e[binding_key(is_start)];
+    let shape = &t.elems()[*ctx.lookup.get(b["elementId"].as_str()?)?];
+    let gap = b["gap"].as_f64().unwrap_or(DEFAULT_GAP as f64) as f32;
+    let (pos, normal) = if let Some(fp) = read_fixed_point(b) {
+        let (p, n, _) = anchor_from_fixed_point(shape, fp, gap);
+        (p, n)
+    } else {
+        let focus = b["focus"].as_f64().unwrap_or(0.0) as f32;
+        anchor_with_focus(shape, aim, focus, gap)
+    };
+    Some(EndPoint { pos, normal: Some(normal), area: Some(box_of(shape)) })
+}
+
+/// The point a shape-bound end should face: the next bend, or whatever the other end holds.
+fn aim_point(t: &Tab, ctx: &Ctx, idx: usize, for_start: bool, pts: &[Pos2]) -> Pos2 {
+    let e = &t.elems()[idx];
+    let last = pts.len() - 1;
+    if pts.len() >= 3 && e["elbowed"] != true {
+        return if for_start { pts[1] } else { pts[last - 1] };
+    }
+    let other = !for_start;
+    let b = &e[binding_key(other)];
+    let shape = b["elementId"].as_str().and_then(|id| ctx.lookup.get(id)).map(|&i| &t.elems()[i]);
+    match (shape, read_fixed_point(b)) {
+        (Some(s), Some(fp)) => anchor_from_fixed_point(s, fp, 0.0).2,
+        (Some(s), None) => shape_center(s),
+        _ => resolve_end(t, ctx, idx, other, pts[last])
+            .map(|p| p.pos)
+            .unwrap_or(if other { pts[0] } else { pts[last] }),
+    }
+}
+
+/// Midpoint of the side of `r` with the most room towards `o`.
+fn facing_side(r: Rect, o: Rect) -> Pos2 {
+    [
+        (r.top() - o.bottom(), r.center_top()),
+        (o.left() - r.right(), r.right_center()),
+        (o.top() - r.bottom(), r.center_bottom()),
+        (r.left() - o.right(), r.left_center()),
+    ]
+    .into_iter()
+    .max_by(|a, b| a.0.total_cmp(&b.0))
+    .map_or(r.center(), |s| s.1)
+}
+
+/// Re-picks the side for elbow ends that were dropped on a shape's body.
+fn choose_auto_sides(t: &mut Tab, ctx: &Ctx, idx: usize, pts: &[Pos2]) {
+    for is_start in [true, false] {
+        let e = &t.elems()[idx];
+        let shape = |s: bool| {
+            let id = e[binding_key(s)]["elementId"].as_str()?;
+            Some(&t.elems()[*ctx.lookup.get(id)?])
+        };
+        let (true, Some(own)) = (is_auto(e, is_start), shape(is_start)) else {
+            continue;
+        };
+        let other = shape(!is_start).map(world_box).unwrap_or_else(|| {
+            let free = if is_start { pts[pts.len() - 1] } else { pts[0] };
+            let p = resolve_end(t, ctx, idx, !is_start, free).map_or(free, |p| p.pos);
+            Rect::from_min_max(p, p)
+        });
+        let fp = fixed_point_from_world(own, facing_side(world_box(own), other), true);
+        t.elems_mut()[idx][binding_key(is_start)]["fixedPoint"] = json!(fp);
+    }
+}
+
+fn route_between(t: &Tab, ctx: &Ctx, idx: usize, s: &EndPoint, e: &EndPoint) -> Vec<Pos2> {
+    let (sh, eh) = (s.normal.map(Heading::from_vec), e.normal.map(Heading::from_vec));
+    let mut pts = route::route(
+        route::End { pos: s.pos, heading: sh },
+        route::End { pos: e.pos, heading: eh },
+        &ctx.obstacles,
+        &connect::other_wires(t, idx, &ctx.pending),
+    )
+    .unwrap_or_else(|| {
+        route_elbow_arrow(
+            s.pos,
+            sh.unwrap_or_else(|| Heading::from_vec(e.pos - s.pos)),
+            s.area,
+            e.pos,
+            eh.unwrap_or_else(|| Heading::from_vec(s.pos - e.pos)),
+            e.area,
+        )
+    });
+    simplify_orthogonal(&mut pts);
+    pts
+}
+
+/// Moves the ends of a hand-bent elbow path while keeping its bends. Returns `None` when the
+/// old shape no longer makes sense, e.g. it would now leave through the attached shape.
+fn stretch_manual(old: &[Pos2], s: &EndPoint, e: &EndPoint) -> Option<Vec<Pos2>> {
+    let mut p = old.to_vec();
+    let n = p.len();
+    if n < 3 {
+        return None;
+    }
+    let horizontal = |a: Pos2, b: Pos2| (a.y - b.y).abs() <= (a.x - b.x).abs();
+    let (first_h, last_h) = (horizontal(p[0], p[1]), horizontal(p[n - 2], p[n - 1]));
+    p[0] = s.pos;
+    p[n - 1] = e.pos;
+    if n == 3 {
+        if first_h == last_h {
+            return None;
+        }
+        p[1] = if first_h { pos2(e.pos.x, s.pos.y) } else { pos2(s.pos.x, e.pos.y) };
+    } else {
+        if first_h { p[1].y = s.pos.y } else { p[1].x = s.pos.x }
+        if last_h { p[n - 2].y = e.pos.y } else { p[n - 2].x = e.pos.x }
+    }
+    let into = |end: &EndPoint, next: Pos2| end.normal.is_some_and(|v| (next - end.pos).dot(v) < -1.0);
+    if into(s, p[1]) || into(e, p[n - 2]) {
+        return None;
+    }
+    Some(p)
+}
+
+pub fn update_arrow_geometry(t: &mut Tab, idx: usize) {
+    let ctx = Ctx::new(t);
+    update_with(t, idx, &ctx);
+}
+
+/// Recomputes both ends of a connector from what they are attached to, and re-routes elbows.
+pub fn update_with(t: &mut Tab, idx: usize, ctx: &Ctx) {
+    let e = &t.elems()[idx];
+    if !visible(e) || !is_connector(e) {
         return;
     }
     let mut pts = points(e);
@@ -714,183 +883,206 @@ fn update_arrow_geometry_with_lookup(
         return;
     }
     let elbowed = e["elbowed"] == true;
-    let start_b = e["startBinding"].clone();
-    let end_b = e["endBinding"].clone();
-
-    let start_shape_idx = start_b["elementId"]
-        .as_str()
-        .and_then(|id| lookup.get(id).copied());
-    let end_shape_idx = end_b["elementId"]
-        .as_str()
-        .and_then(|id| lookup.get(id).copied());
-
-    let start_gap = start_b["gap"].as_f64().unwrap_or(DEFAULT_GAP as f64) as f32;
-    let end_gap = end_b["gap"].as_f64().unwrap_or(DEFAULT_GAP as f64) as f32;
-    let start_focus = start_b["focus"].as_f64().unwrap_or(0.0) as f32;
-    let end_focus = end_b["focus"].as_f64().unwrap_or(0.0) as f32;
-    let start_fp = read_fixed_point(&start_b);
-    let end_fp = read_fixed_point(&end_b);
-
+    if elbowed {
+        choose_auto_sides(t, ctx, idx, &pts);
+    }
     let last = pts.len() - 1;
-    let mut start_pt = pts[0];
-    let mut end_pt = pts[last];
-    let mut start_normal: Option<Vec2> = None;
-    let mut end_normal: Option<Vec2> = None;
-
-    // Reference aim points for dynamic orbiting:
-    // For 2-point or elbow arrows, aim toward the opposite fixedPoint/shape center/free endpoint;
-    // for curved multi-point arrows (non-elbow), aim toward the adjacent bend control point!
-    let aim_for_start = if !elbowed && pts.len() >= 3 {
-        pts[1]
-    } else if let Some(en) = end_shape_idx {
-        let es = &t.elems()[en];
-        if let Some(fp) = end_fp {
-            anchor_from_fixed_point(es, fp, 0.0).2
-        } else {
-            shape_center(es)
-        }
-    } else {
-        end_pt
-    };
-
-    let aim_for_end = if !elbowed && pts.len() >= 3 {
-        pts[last - 1]
-    } else if let Some(sn) = start_shape_idx {
-        let ss = &t.elems()[sn];
-        if let Some(fp) = start_fp {
-            anchor_from_fixed_point(ss, fp, 0.0).2
-        } else {
-            shape_center(ss)
-        }
-    } else {
-        start_pt
-    };
-
-    if let Some(sn) = start_shape_idx {
-        let ss = &t.elems()[sn];
-        let (pt, norm) = if let Some(fp) = start_fp {
-            let (p, n, _) = anchor_from_fixed_point(ss, fp, start_gap);
-            (p, n)
-        } else {
-            anchor_with_focus(ss, aim_for_start, start_focus, start_gap)
-        };
-        start_pt = pt;
-        start_normal = Some(norm);
-    }
-
-    if let Some(en) = end_shape_idx {
-        let es = &t.elems()[en];
-        let (pt, norm) = if let Some(fp) = end_fp {
-            let (p, n, _) = anchor_from_fixed_point(es, fp, end_gap);
-            (p, n)
-        } else {
-            anchor_with_focus(es, aim_for_end, end_focus, end_gap)
-        };
-        end_pt = pt;
-        end_normal = Some(norm);
-    }
+    let start = resolve_end(t, ctx, idx, true, aim_point(t, ctx, idx, true, &pts));
+    let end = resolve_end(t, ctx, idx, false, aim_point(t, ctx, idx, false, &pts));
+    let free = |pos| EndPoint { pos, normal: None, area: None };
+    let start = start.unwrap_or_else(|| free(pts[0]));
+    let end = end.unwrap_or_else(|| free(pts[last]));
 
     if elbowed {
-        let sh = start_normal
-            .map(Heading::from_vec)
-            .unwrap_or_else(|| Heading::from_vec(end_pt - start_pt));
-        let eh = end_normal
-            .map(Heading::from_vec)
-            .unwrap_or_else(|| Heading::from_vec(start_pt - end_pt));
-        let start_box = start_shape_idx.map(|i| box_of(&t.elems()[i]));
-        let end_box = end_shape_idx.map(|i| box_of(&t.elems()[i]));
-        pts = route_elbow_arrow(start_pt, sh, start_box, end_pt, eh, end_box);
+        let kept = (meta(&t.elems()[idx], "manual") == true)
+            .then(|| stretch_manual(&pts, &start, &end))
+            .flatten();
+        if kept.is_none() {
+            set_meta(&mut t.elems_mut()[idx], "manual", Value::Null);
+        }
+        pts = kept.unwrap_or_else(|| route_between(t, ctx, idx, &start, &end));
     } else {
-        pts[0] = start_pt;
-        pts[last] = end_pt;
+        pts[0] = start.pos;
+        pts[last] = end.pos;
     }
+    write_path(t, idx, &pts);
+}
 
-    let arrow = &mut t.elems_mut()[arrow_idx];
-    set_points(arrow, &pts);
-    touch(arrow);
-
-    if let Some(txt_idx) = t.bound_text_of(arrow_idx) {
-        sync_bound_text_position(t, arrow_idx, txt_idx);
+/// Drags the unattached end of a hand-bent elbow, keeping its other bends.
+pub fn move_free_end(t: &mut Tab, idx: usize, is_start: bool, to: Pos2) {
+    let pts = points(&t.elems()[idx]);
+    let end = |pos| EndPoint { pos, normal: None, area: None };
+    let (s, e) = (end(pts[0]), end(pts[pts.len() - 1]));
+    let moved = if is_start { stretch_manual(&pts, &end(to), &e) } else { stretch_manual(&pts, &s, &end(to)) };
+    if let Some(pts) = moved {
+        write_path(t, idx, &pts);
     }
 }
 
-/// Switches an arrow cleanly between Straight, Curved, and Elbow modes, immediately
-/// re-routing orthogonal bends (for Elbow) or collapsing elbow bends back to clean endpoints.
-pub fn apply_arrow_type(t: &mut Tab, arrow_idx: usize, elbowed: bool, curved: bool) {
-    if kind(&t.elems()[arrow_idx]) != "arrow" {
+fn write_path(t: &mut Tab, idx: usize, pts: &[Pos2]) {
+    let e = &mut t.elems_mut()[idx];
+    set_points(e, pts);
+    touch(e);
+    if let Some(txt) = t.bound_text_of(idx) {
+        sync_bound_text_position(t, idx, txt);
+    }
+}
+
+/// Live path while an elbow is being clicked out corner by corner: the `committed` corners stay
+/// put and only the part from the last corner to the cursor is routed.
+pub fn update_from_corners(t: &mut Tab, idx: usize, committed: &[Pos2], cursor: Pos2) {
+    let Some(&corner) = committed.last() else { return };
+    set_points(&mut t.elems_mut()[idx], &[committed[0], cursor]);
+    if committed.len() < 2 {
+        return update_arrow_geometry(t, idx);
+    }
+    let ctx = Ctx::new(t);
+    choose_auto_sides(t, &ctx, idx, &[corner, cursor]);
+    let from = EndPoint { pos: corner, normal: None, area: None };
+    let to = resolve_end(t, &ctx, idx, false, corner)
+        .unwrap_or(EndPoint { pos: cursor, normal: None, area: None });
+    let mut pts = committed.to_vec();
+    pts.extend(route_between(t, &ctx, idx, &from, &to).into_iter().skip(1));
+    simplify_orthogonal(&mut pts);
+    set_meta(&mut t.elems_mut()[idx], "manual", json!(true));
+    write_path(t, idx, &pts);
+}
+
+/// Switches a connector between Straight, Curved and Elbow, re-routing or collapsing its bends.
+pub fn apply_arrow_type(t: &mut Tab, idx: usize, elbowed: bool, curved: bool) {
+    if !is_connector(&t.elems()[idx]) {
         return;
     }
-    let pts = points(&t.elems()[arrow_idx]);
+    let pts = points(&t.elems()[idx]);
     if pts.len() < 2 {
         return;
     }
-    let was_elbowed = t.elems()[arrow_idx]["elbowed"] == true;
-    {
-        let e = &mut t.elems_mut()[arrow_idx];
-        e["elbowed"] = json!(elbowed);
-        e["roundness"] = if curved || elbowed {
-            json!({"type": 2})
-        } else {
-            Value::Null
-        };
-        if !elbowed && was_elbowed && pts.len() > 2 {
-            // Collapse multi-segment orthogonal path back to clean start -> end
-            set_points(e, &[pts[0], *pts.last().unwrap()]);
-        }
-        touch(e);
-    }
-
-    // When switching to Elbow, ensure any bound endpoint has a crisp face fixedPoint if not yet set
-    if elbowed {
-        let pts_now = points(&t.elems()[arrow_idx]);
-        let start_p = pts_now[0];
-        let end_p = *pts_now.last().unwrap();
-        for (is_start, ep) in [(true, start_p), (false, end_p)] {
-            let key = if is_start { "startBinding" } else { "endBinding" };
-            let target_id = t.elems()[arrow_idx][key]["elementId"]
-                .as_str()
-                .map(String::from);
-            let has_fp = read_fixed_point(&t.elems()[arrow_idx][key]).is_some();
-            if let (Some(tid), false) = (target_id, has_fp) {
-                if let Some(shape) = t
-                    .elems()
-                    .iter()
-                    .find(|el| visible(el) && el["id"].as_str() == Some(tid.as_str()))
-                    .cloned()
-                {
-                    let fp = fixed_point_from_world(&shape, ep, true);
-                    t.elems_mut()[arrow_idx][key]["fixedPoint"] = json!([fp[0], fp[1]]);
-                }
+    let was_elbowed = t.elems()[idx]["elbowed"] == true;
+    let e = &mut t.elems_mut()[idx];
+    e["elbowed"] = json!(elbowed);
+    e["roundness"] = if curved || elbowed { json!({"type": 2}) } else { Value::Null };
+    if elbowed != was_elbowed {
+        set_meta(e, "manual", Value::Null);
+        for (is_start, key) in [(true, "startAuto"), (false, "endAuto")] {
+            if !e[binding_key(is_start)].is_object() {
+                continue;
+            }
+            let has_spot = read_fixed_point(&e[binding_key(is_start)]).is_some();
+            if elbowed && !has_spot {
+                set_meta(e, key, json!(true));
+            } else if !elbowed && meta(e, key) == true {
+                e[binding_key(is_start)]["fixedPoint"] = Value::Null;
+                set_meta(e, key, Value::Null);
             }
         }
+        if was_elbowed && pts.len() > 2 {
+            set_points(e, &[pts[0], pts[pts.len() - 1]]);
+        }
     }
-
-    update_arrow_geometry(t, arrow_idx);
+    touch(e);
+    update_arrow_geometry(t, idx);
 }
 
-/// Slides an interior orthogonal segment of an elbow arrow perpendicular to its direction
-/// while maintaining strict 90° corners.
-pub fn drag_elbow_segment(t: &mut Tab, arrow_idx: usize, seg_idx: usize, world_pos: Pos2) {
-    let mut pts = points(&t.elems()[arrow_idx]);
-    if seg_idx == 0 || seg_idx + 2 >= pts.len() {
+/// Forgets hand-made bends and lets the path be computed again.
+pub fn reset_path(t: &mut Tab, idx: usize) {
+    let e = &mut t.elems_mut()[idx];
+    set_meta(e, "manual", Value::Null);
+    let pts = points(e);
+    if pts.len() > 2 {
+        set_points(e, &[pts[0], pts[pts.len() - 1]]);
+    }
+    update_arrow_geometry(t, idx);
+}
+
+/// Swaps the two ends of a connector, attachments and arrowheads included.
+pub fn reverse(t: &mut Tab, idx: usize) {
+    let e = &mut t.elems_mut()[idx];
+    let mut pts = points(e);
+    pts.reverse();
+    set_points(e, &pts);
+    for (a, b) in [("startBinding", "endBinding"), ("startArrowhead", "endArrowhead")] {
+        let tmp = e[a].take();
+        e[a] = e[b].take();
+        e[b] = tmp;
+    }
+    for (a, b) in [("start", "end"), ("startAuto", "endAuto")] {
+        let (x, y) = (meta(e, a).clone(), meta(e, b).clone());
+        set_meta(e, a, y);
+        set_meta(e, b, x);
+    }
+    touch(e);
+}
+
+/// Gets an elbow path ready for dragging segment `seg` sideways. The first and last segments
+/// are split so a short lead stays on the attached shape. Returns the segment index to drag.
+pub fn begin_segment_drag(t: &mut Tab, idx: usize, seg: usize) -> usize {
+    let mut pts = points(&t.elems()[idx]);
+    let mut seg = seg.min(pts.len().saturating_sub(2));
+    let lead = |a: Pos2, b: Pos2| {
+        let len = a.distance(b);
+        a + (b - a) / len.max(0.01) * (len / 3.0).min(20.0)
+    };
+    if seg + 2 == pts.len() {
+        let n = pts.len();
+        let q = lead(pts[n - 1], pts[n - 2]);
+        pts.splice(n - 1..n - 1, [q, q]);
+    }
+    if seg == 0 {
+        let q = lead(pts[0], pts[1]);
+        pts.splice(1..1, [q, q]);
+        seg = 2;
+    }
+    let e = &mut t.elems_mut()[idx];
+    set_points(e, &pts);
+    set_meta(e, "manual", json!(true));
+    seg
+}
+
+/// Slides an interior segment of an elbow path sideways, keeping every corner at 90°.
+/// `snap` is the distance (world units) at which it lines up with the neighbouring segments.
+pub fn drag_elbow_segment(t: &mut Tab, idx: usize, seg: usize, to: Pos2, snap: f32) {
+    let mut pts = points(&t.elems()[idx]);
+    if seg == 0 || seg + 2 >= pts.len() {
         return;
     }
-    let a = pts[seg_idx];
-    let b = pts[seg_idx + 1];
-    if (a.x - b.x).abs() < (a.y - b.y).abs() {
-        // Vertical segment -> slide horizontally
-        pts[seg_idx].x = world_pos.x;
-        pts[seg_idx + 1].x = world_pos.x;
-    } else {
-        // Horizontal segment -> slide vertically
-        pts[seg_idx].y = world_pos.y;
-        pts[seg_idx + 1].y = world_pos.y;
+    let (a, b) = (pts[seg], pts[seg + 1]);
+    let vertical = (a.x - b.x).abs() < (a.y - b.y).abs();
+    let along = |p: Pos2| if vertical { p.x } else { p.y };
+    let mut v = along(to);
+    // The far ends of the two neighbouring segments: lining up with one removes a corner.
+    for p in [pts[seg - 1], pts[seg + 2]] {
+        if (along(p) - v).abs() < snap {
+            v = along(p);
+        }
     }
-    set_points(&mut t.elems_mut()[arrow_idx], &pts);
-    touch(&mut t.elems_mut()[arrow_idx]);
-    if let Some(txt) = t.bound_text_of(arrow_idx) {
-        sync_bound_text_position(t, arrow_idx, txt);
+    for p in &mut pts[seg..=seg + 1] {
+        if vertical { p.x = v } else { p.y = v }
     }
+    write_path(t, idx, &pts);
+}
+
+/// Cleans up after a segment drag.
+pub fn end_segment_drag(t: &mut Tab, idx: usize) {
+    let mut pts = points(&t.elems()[idx]);
+    simplify_orthogonal(&mut pts);
+    if pts.len() < 3 {
+        set_meta(&mut t.elems_mut()[idx], "manual", Value::Null);
+    }
+    write_path(t, idx, &pts);
+}
+
+/// Point halfway along a path.
+pub fn path_midpoint(pts: &[Pos2]) -> Pos2 {
+    let half = pts.windows(2).map(|w| w[0].distance(w[1])).sum::<f32>() * 0.5;
+    let mut acc = 0.0;
+    for w in pts.windows(2) {
+        let seg = w[0].distance(w[1]);
+        if acc + seg >= half && seg > 1e-4 {
+            return w[0].lerp(w[1], (half - acc) / seg);
+        }
+        acc += seg;
+    }
+    pts.first().copied().unwrap_or(Pos2::ZERO)
 }
 
 /// Binds both endpoints of a newly created or edited arrow to any shapes they touch
@@ -910,82 +1102,90 @@ pub fn bind_new(t: &mut Tab, i: usize) {
     update_arrow_geometry(t, i);
 }
 
-/// Updates bound arrows AND centers any bound text inside moved/resized/rotated container shapes.
-pub fn refresh(t: &mut Tab, indices: &[usize], new_arrow: bool) {
-    let changed: HashMap<String, ()> = indices
+/// Brings bound text and attached connectors in line after the elements in `indices` changed.
+pub fn refresh(t: &mut Tab, indices: &[usize], include_self: bool) {
+    let mut changed: HashSet<String> = indices
         .iter()
-        .filter_map(|i| t.elems().get(*i))
-        .filter_map(|e| Some((e["id"].as_str()?.to_owned(), ())))
+        .filter_map(|&i| t.elems().get(i)?["id"].as_str().map(String::from))
         .collect();
-    let lookup: HashMap<String, usize> = t
-        .elems()
-        .iter()
-        .enumerate()
-        .filter_map(|(i, e)| {
-            if visible(e) {
-                Some((e["id"].as_str()?.to_string(), i))
-            } else {
-                None
-            }
-        })
-        .collect();
+    let mut ctx = Ctx::new(t);
 
-    // 1. Update bound text positions to stay centered in their containers.
-    let len = t.elems().len();
-    for i in 0..len {
-        let cid = match t.elems()[i]["containerId"].as_str() {
-            Some(s) if visible(&t.elems()[i]) && kind(&t.elems()[i]) == "text" => s.to_owned(),
-            _ => continue,
-        };
-        if !changed.contains_key(&cid) {
+    // 1. Keep bound text centred in its container.
+    for i in 0..t.elems().len() {
+        let e = &t.elems()[i];
+        if !visible(e) || kind(e) != "text" {
             continue;
         }
-        if let Some(&c_idx) = lookup.get(&cid) {
-            sync_bound_text_position(t, c_idx, i);
+        let Some(cid) = e["containerId"].as_str().filter(|c| changed.contains(*c)) else {
+            continue;
+        };
+        if let Some(&c) = ctx.lookup.get(cid) {
+            sync_bound_text_position(t, c, i);
         }
     }
 
-    // 2. Update all bound arrows connected to any changed shape (or newly created arrows).
-    for i in 0..len {
-        let e = &t.elems()[i];
-        if kind(e) != "arrow" || !visible(e) {
-            continue;
+    // 2. Update connectors attached to anything that changed, then wires joined onto those.
+    let mut done: HashSet<usize> = HashSet::new();
+    for round in 0..6 {
+        let hits: Vec<usize> = (0..t.elems().len())
+            .filter(|i| !done.contains(i))
+            .filter(|&i| {
+                let e = &t.elems()[i];
+                visible(e)
+                    && matches!(kind(e), "arrow" | "line")
+                    && ([true, false]
+                        .iter()
+                        .any(|&s| attached_id(e, s).is_some_and(|id| changed.contains(id)))
+                        || (include_self && round == 0 && indices.contains(&i)))
+            })
+            .collect();
+        if hits.is_empty() {
+            break;
         }
-        let start_hit = e["startBinding"]["elementId"]
-            .as_str()
-            .is_some_and(|id| changed.contains_key(id));
-        let end_hit = e["endBinding"]["elementId"]
-            .as_str()
-            .is_some_and(|id| changed.contains_key(id));
-        if start_hit || end_hit || (new_arrow && indices.contains(&i)) {
-            update_arrow_geometry_with_lookup(t, i, &lookup);
+        changed.clear();
+        ctx.pending = hits.iter().copied().collect();
+        for i in hits {
+            ctx.pending.remove(&i);
+            update_with(t, i, &ctx);
+            done.insert(i);
+            changed.extend(t.elems()[i]["id"].as_str().map(String::from));
         }
+    }
+}
+
+/// After shapes were dropped somewhere new: re-routes automatic elbows they now sit on.
+pub fn reroute_around(t: &mut Tab, moved: &[usize]) {
+    let blocks: Vec<Rect> = moved
+        .iter()
+        .map(|&i| &t.elems()[i])
+        .filter(|e| visible(e) && bindable(e) && kind(e) != "text")
+        .map(|e| Rect::from_points(&outline(e)).shrink(1.0))
+        .collect();
+    if blocks.is_empty() {
+        return;
+    }
+    let crossing: Vec<usize> = (0..t.elems().len())
+        .filter(|&i| {
+            let e = &t.elems()[i];
+            visible(e)
+                && e["elbowed"] == true
+                && meta(e, "manual") != true
+                && points(e).windows(2).any(|w| {
+                    let seg = Rect::from_two_pos(w[0], w[1]);
+                    blocks.iter().any(|b| b.intersects(seg))
+                })
+        })
+        .collect();
+    if !crossing.is_empty() {
+        refresh(t, &crossing, true);
     }
 }
 
 pub fn sync_bound_text_position(t: &mut Tab, container_idx: usize, text_idx: usize) {
     let container = &t.elems()[container_idx];
-    let center = if kind(container) == "arrow" || kind(container) == "line" {
-        let pts = points(container);
-        if pts.len() >= 2 {
-            // Place arrow label at the exact arc-length midpoint of the polyline!
-            let total_len: f32 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
-            let half = total_len * 0.5;
-            let mut acc = 0.0_f32;
-            let mut mid_pt = pts[0].lerp(*pts.last().unwrap(), 0.5);
-            for w in pts.windows(2) {
-                let seg = w[0].distance(w[1]);
-                if acc + seg >= half && seg > 1e-4 {
-                    let frac = ((half - acc) / seg).clamp(0.0, 1.0);
-                    mid_pt = w[0].lerp(w[1], frac);
-                    break;
-                }
-                acc += seg;
-            }
-            mid_pt
-        } else {
-            box_of(container).center()
-        }
+    let on_path = is_connector(container);
+    let center = if on_path {
+        path_midpoint(&outline(container))
     } else {
         box_of(container).center()
     };

@@ -10,7 +10,7 @@ enum LibraryTab {
 
 pub struct Library {
     items: Vec<Value>,
-    packs: Vec<LibraryPack>,
+    pub packs: Vec<LibraryPack>,
     tab: LibraryTab,
     active_pack: Option<usize>,
     search: String,
@@ -109,12 +109,12 @@ impl Library {
         t: &Tab,
         pal: Palette,
         dark: bool,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<(String, bool)>, String> {
         if !self.open {
             return Ok(None);
         }
         let mut add = false;
-        let mut insert_payload: Option<String> = None;
+        let mut insert_payload: Option<(String, bool)> = None;
         let mut remove_personal = None;
         let mut save_pack_item: Option<(String, Vec<Value>)> = None;
         let mut import = false;
@@ -317,7 +317,7 @@ impl Library {
                                             TextEdit::singleline(&mut self.search)
                                                 .frame(false)
                                                 .font(FontId::proportional(12.5))
-                                                .hint_text("Filter (MUX, AND, DFF, ALU...)")
+                                                .hint_text("Filter components...")
                                                 .desired_width(ui.available_width()),
                                         );
                                     });
@@ -363,7 +363,7 @@ impl Library {
                                                     let item = matching[idx];
                                                     let (rect, resp) = ui.allocate_exact_size(
                                                         vec2(card_w, 90.0),
-                                                        Sense::click(),
+                                                        Sense::click_and_drag(),
                                                     );
                                                     let p = ui.painter();
                                                     p.rect(
@@ -433,23 +433,25 @@ impl Library {
                                                             pal.text_muted,
                                                         );
                                                     }
+                                                    let dropped = drag_out(&resp, &item.elements, t.zoom, dark);
                                                     if pin_clicked {
                                                         save_pack_item = Some((
                                                             item.name.to_owned(),
                                                             item.elements.clone(),
                                                         ));
-                                                    } else if resp.clicked() {
-                                                        insert_payload = Some(
+                                                    } else if resp.clicked() || dropped {
+                                                        insert_payload = Some((
                                                             json!({
                                                                 "type": "excalidraw/clipboard",
                                                                 "elements": item.elements,
                                                                 "files": {}
                                                             })
                                                             .to_string(),
-                                                        );
+                                                            dropped,
+                                                        ));
                                                     }
                                                     resp.on_hover_text(format!(
-                                                        "Click to insert {} onto canvas",
+                                                        "Click to insert {}, or drag it onto the canvas",
                                                         item.name
                                                     ));
                                                 }
@@ -648,7 +650,7 @@ impl Library {
                                                 let item = &self.items[idx];
                                                 let (rect, resp) = ui.allocate_exact_size(
                                                     vec2(card_w, 88.0),
-                                                    Sense::click(),
+                                                    Sense::click_and_drag(),
                                                 );
                                                 let p = ui.painter();
                                                 p.rect(
@@ -717,18 +719,22 @@ impl Library {
                                                         pal.text_muted,
                                                     );
                                                 }
+                                                let dropped = item["elements"]
+                                                    .as_array()
+                                                    .is_some_and(|els| drag_out(&resp, els, t.zoom, dark));
                                                 if del_clicked {
                                                     remove_personal = Some(idx);
-                                                } else if resp.clicked() {
+                                                } else if resp.clicked() || dropped {
                                                     let v = &self.items[idx];
-                                                    insert_payload = Some(
+                                                    insert_payload = Some((
                                                         json!({
                                                             "type": "excalidraw/clipboard",
                                                             "elements": v["elements"],
                                                             "files": v["files"]
                                                         })
                                                         .to_string(),
-                                                    );
+                                                        dropped,
+                                                    ));
                                                 }
                                             }
                                         });
@@ -841,7 +847,33 @@ fn lib_action_button(
     enabled && resp.clicked()
 }
 
+/// Shows the item under the pointer at its real size while its card is dragged. Returns true once
+/// it is let go.
+fn drag_out(card: &Response, els: &[Value], zoom: f32, dark: bool) -> bool {
+    if card.dragged() {
+        let size = els.iter().filter(|e| visible(e)).map(box_of).reduce(|a, b| a.union(b));
+        if let (Some(at), Some(b)) = (card.ctx.pointer_latest_pos(), size) {
+            let layer = LayerId::new(Order::Tooltip, Id::new("library-drag"));
+            let ghost = Rect::from_center_size(at, b.size() * zoom);
+            draw_preview(&card.ctx.layer_painter(layer), ghost, els, dark, zoom, f32::INFINITY);
+            card.ctx.set_cursor_icon(CursorIcon::Grabbing);
+        }
+    }
+    card.drag_stopped()
+}
+
 fn draw_mini_preview(p: &Painter, target: Rect, els: &[Value], dark: bool) {
+    draw_preview(p, target, els, dark, 1.0, 13.0);
+}
+
+fn draw_preview(
+    p: &Painter,
+    target: Rect,
+    els: &[Value],
+    dark: bool,
+    max_scale: f32,
+    max_text: f32,
+) {
     let Some(bounds) = els
         .iter()
         .filter(|e| visible(e))
@@ -852,7 +884,7 @@ fn draw_mini_preview(p: &Painter, target: Rect, els: &[Value], dark: bool) {
     };
     let bw = bounds.width().max(1.0);
     let bh = bounds.height().max(1.0);
-    let scale = (target.width() / bw).min(target.height() / bh).min(1.0);
+    let scale = (target.width() / bw).min(target.height() / bh).min(max_scale);
     let offset = target.center() - bounds.center().to_vec2() * scale;
 
     for e in els.iter().filter(|e| visible(e)) {
@@ -863,7 +895,10 @@ fn draw_mini_preview(p: &Painter, target: Rect, els: &[Value], dark: bool) {
         if kind(e) == "text" {
             let txt = e["text"].as_str().unwrap_or("");
             if !txt.is_empty() {
-                let sz = (num(e, "fontSize", 14.0) * scale).clamp(6.5, 13.0);
+                let sz = (num(e, "fontSize", 14.0) * scale).min(max_text);
+                if sz < 4.5 {
+                    continue; // Unreadable smudges on thumbnails.
+                }
                 let center = offset + box_of(e).center().to_vec2() * scale;
                 let family = theme::element_font_family(e["fontFamily"].as_i64().unwrap_or(5));
                 p.text(center, Align2::CENTER_CENTER, txt, FontId::new(sz, family), color);

@@ -1,4 +1,4 @@
-use crate::{lines, paint, scene::*, theme};
+use crate::{connect, hops, lines, paint, scene::*, theme};
 use eframe::egui::*;
 use serde_json::Value;
 use std::{fmt::Write, path::Path};
@@ -50,10 +50,11 @@ fn pts_attr(pts: &[Pos2]) -> String {
 }
 
 pub fn svg(t: &Tab, opts: ExportOptions) -> Result<String, String> {
-    let all: Vec<_> = t.elems().iter().filter(|e| visible(e)).collect();
+    let all: Vec<_> = t.elems().iter().enumerate().filter(|(_, e)| visible(e)).collect();
+    let hops = hops::find(t);
     let b = all
         .iter()
-        .map(|e| Rect::from_points(&paint::outline(e)))
+        .map(|(_, e)| Rect::from_points(&paint::outline(e)))
         .filter(|b| b.is_finite())
         .reduce(|a, b| a.union(b))
         .ok_or("The drawing is empty.")?
@@ -85,7 +86,7 @@ pub fn svg(t: &Tab, opts: ExportOptions) -> Result<String, String> {
         .unwrap();
     }
 
-    for e in all {
+    for (index, e) in all {
         let r = box_of(e);
         let (x, y, w, h) = (r.left(), r.top(), r.width(), r.height());
         let c = r.center();
@@ -171,7 +172,8 @@ pub fn svg(t: &Tab, opts: ExportOptions) -> Result<String, String> {
                 }
             }
             _ => {
-                let pts = paint::outline(e);
+                let crossings = hops.get(&index).map_or(&[][..], Vec::as_slice);
+                let pts = hops::apply(paint::outline(e), crossings);
                 let closed = !matches!(kind(e), "arrow" | "line" | "freedraw")
                     || (kind(e) == "line" && paint::is_closed_polyline(&pts));
                 let seed = e["seed"].as_u64().unwrap_or(1);
@@ -232,11 +234,23 @@ pub fn svg(t: &Tab, opts: ExportOptions) -> Result<String, String> {
                     .unwrap();
                 }
 
+                for j in connect::junctions(e) {
+                    write!(
+                        out,
+                        r#"<circle cx="{:.2}" cy="{:.2}" r="{:.2}" fill="{stroke}" stroke="none"/>"#,
+                        j.x,
+                        j.y,
+                        width * 0.6 + 2.6
+                    )
+                    .unwrap();
+                }
+
                 if kind(e) == "arrow" && pts.len() > 1 {
-                    for (key, tip, prev) in [
-                        ("endArrowhead", pts[pts.len() - 1], pts[pts.len() - 2]),
-                        ("startArrowhead", pts[0], pts[1]),
+                    for (key, tip, at_start) in [
+                        ("endArrowhead", pts[pts.len() - 1], false),
+                        ("startArrowhead", pts[0], true),
                     ] {
+                        let (prev, len) = lines::head_base(&pts, at_start, 15.0);
                         let Some(style) = e[key].as_str() else {
                             continue;
                         };
@@ -244,7 +258,7 @@ pub fn svg(t: &Tab, opts: ExportOptions) -> Result<String, String> {
                         if dist < 0.5 {
                             continue;
                         }
-                        let v = (prev - tip) / dist * 15.0_f32.min(dist * 0.65);
+                        let v = (prev - tip) / dist * 15.0_f32.min(len * 0.45).max(5.0);
                         match style {
                             "arrow" => {
                                 let a = tip + emath::Rot2::from_angle(0.45) * v;

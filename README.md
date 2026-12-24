@@ -19,9 +19,14 @@ Download the latest release from the GitHub **Releases** page:
 - **Bundled Excalifont Handwriting:** Official open-source `Excalifont-Regular.ttf` (SIL OFL-1.1) embedded in the binary for live canvas text and PNG/SVG exports.
 - **Core Excalidraw Tools:** Selection (`V`/`1`), Hand (`H`/Space), Rectangle (`R`/`2`), Diamond (`D`/`3`), Ellipse (`O`/`4`), Arrow (`A`/`5`), Line (`L`/`6`), Freedraw (`P`/`7`), Text (`T`/`8`), Image (`9`), Eraser (`E`/`0`), Frame (`F`), Laser Pointer (`K`), and Lock Tool (`Q`).
 - **Inline On-Canvas Text & Bound Shape Labels:** Double-click any shape or arrow (or press `Enter`) to type centered inside it; double-click empty canvas to place standalone text.
-- **Smart Arrow Binding & Bending:** Live target highlight halo, auto-updating perimeter anchors, draggable endpoints & bend midpoint, straight/curved/elbow routing, and 5 arrowhead styles.
+- **Pin-to-Pin Wiring:** Every logic component has real pins. Drag from a pin with the selection tool, or use the Wire tool (`W`), and the wire snaps to pins, runs at right angles around components, and stays attached when anything moves. Drop a wire on another wire to join them with a junction dot. Wires that only cross get a small arc, so a crossing never looks like a connection. Components in drawings made with older versions get pins too.
+- **Arrows Your Way:** Straight, curved, or elbow (press `A` again to cycle), pointing at the end, the start, or both ends. Drag to draw in one go, or click corner by corner and press `Enter`. Drag any midpoint handle to add a bend, or slide the segments of an elbow. Hold `Ctrl` to not connect, `Alt` to connect at an exact spot.
+- **Components Move as One:** Select, copy, rotate (`Ctrl+R`), flip (`Shift+H` / `Shift+V`), align, and erase whole components; pins line up while dragging so wires come out straight.
 - **Multi-Tab Editing + Collapsible Projects Sidebar:** Independent scene, viewport, selection, and undo/redo history per tab (`Ctrl+N`, `Ctrl+W`, `Ctrl+Tab`), plus a collapsible folder sidebar (`Ctrl+B`) that persists workspace state across restarts.
-- **Built-in Component Packs ("Crates"):** Open **Library → Component Packs → Digital Logic** for 25 ready-to-drop, Excalidraw-styled schematic components (AND, NAND, OR, NOR, XOR, XNOR, NOT, Buffer, Tri-State Buffer, 2:1 / 4:1 / 8:1 MUX, 1:2 / 1:4 DEMUX, 2:4 Decoder, DFF, DFF+EN/RST, N-Bit Register, FIFO, RAM/BRAM, Adder, Multiplier, Comparator, ALU, and Clock Source), complete with live search and instant click-to-insert.
+- **Subfolders:** Create, rename, and nest folders in the sidebar, drag drawings and folders between them, or right-click for duplicate, show in file manager, and move to trash.
+- **Built-in Component Packs ("Crates"):** Open **Library → Component Packs** for 72 ready-to-drop components with live search. Click to insert, or drag onto the canvas.
+  - **Digital Logic:** gates (including 3-input), muxes, decoders and encoders, flip-flops, latches, registers, counters, memories, adders, ALU, ports, constants, VDD and GND.
+  - **FPGA & SoC:** LUT6, FDRE, DSP, BRAM, UltraRAM, I/O buffers, clocking, synchronizers and async FIFO, AXI blocks, processor, DDR, plus blank module, FSM and MAC/PE blocks. Double-click a label to rename it.
 - **Excalidraw v2 Compatible:** Lossless `.excalidraw` open/save (atomic writes + external edit detection), `.excalidrawlib` symbol library with live previews, and 1x/2x/3x PNG & SVG export.
 
 ## Build from Source
@@ -43,6 +48,13 @@ To build the Ubuntu `.deb` package:
 
 ```sh
 sh packaging/deb.sh target/release/logic-sketch dist/logic-sketch_0.4.0_amd64.deb
+```
+
+To install for your user only, without `sudo` (adds the app-menu entry and opens `.excalidraw` files):
+
+```sh
+sh packaging/install-local.sh              # after cargo build --release
+sh packaging/install-local.sh --uninstall
 ```
 
 ## Cutting a New GitHub Release

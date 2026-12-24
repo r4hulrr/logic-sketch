@@ -11,6 +11,76 @@ pub fn icon(p: &Painter, c: Pos2, name: &str, color: Color32) {
         ));
     };
     match name {
+        // A wire with square terminals, as in a schematic editor.
+        "wire" => {
+            line(&[(-4.0, 5.0), (0.0, 5.0), (0.0, -5.0), (4.0, -5.0)]);
+            for d in [vec2(-5.5, 5.0), vec2(5.5, -5.0)] {
+                p.rect_stroke(Rect::from_center_size(c + d, vec2(3.4, 3.4)), 0.6, thin, StrokeKind::Middle);
+            }
+        }
+        "path-straight" => line(&[(-6.5, 4.5), (6.5, -4.5)]),
+        "path-elbow" => line(&[(-7.0, 4.5), (0.0, 4.5), (0.0, -4.5), (7.0, -4.5)]),
+        "path-curved" => {
+            let pts = crate::lines::curve_through(
+                &[(-7.0, 4.5), (-2.0, 3.2), (2.0, -3.2), (7.0, -4.5)].map(|(x, y)| c + vec2(x, y)),
+            );
+            p.add(Shape::line(pts, s));
+        }
+        "dir-none" | "dir-end" | "dir-start" | "dir-both" => {
+            line(&[(-7.0, 0.0), (7.0, 0.0)]);
+            if matches!(name, "dir-end" | "dir-both") {
+                line(&[(3.5, -3.5), (7.0, 0.0), (3.5, 3.5)]);
+            }
+            if matches!(name, "dir-start" | "dir-both") {
+                line(&[(-3.5, -3.5), (-7.0, 0.0), (-3.5, 3.5)]);
+            }
+        }
+        "tip-arrow" => {
+            line(&[(-6.5, 0.0), (6.0, 0.0)]);
+            line(&[(1.5, -4.5), (6.0, 0.0), (1.5, 4.5)]);
+        }
+        "tip-triangle" => {
+            line(&[(-6.5, 0.0), (0.5, 0.0)]);
+            let tri = [(0.0, -4.5), (7.0, 0.0), (0.0, 4.5)].map(|(x, y)| c + vec2(x, y));
+            p.add(Shape::convex_polygon(tri.to_vec(), color, Stroke::NONE));
+        }
+        "tip-bar" => {
+            line(&[(-6.5, 0.0), (5.5, 0.0)]);
+            line(&[(5.5, -5.0), (5.5, 5.0)]);
+        }
+        "tip-dot" => {
+            line(&[(-6.5, 0.0), (3.0, 0.0)]);
+            p.circle_filled(c + vec2(4.0, 0.0), 3.2, color);
+        }
+        "forward" | "front" | "backward" | "back" => {
+            let up = if matches!(name, "forward" | "front") { 1.0 } else { -1.0 };
+            let end = matches!(name, "front" | "back");
+            let tip = if end { -3.0 } else { -6.0 };
+            line(&[(0.0, 6.0 * up), (0.0, tip * up)]);
+            line(&[(-4.0, (tip + 4.0) * up), (0.0, tip * up), (4.0, (tip + 4.0) * up)]);
+            if end {
+                line(&[(-5.5, -6.5 * up), (5.5, -6.5 * up)]);
+            }
+        }
+        "align_left" | "align_center_h" | "align_right" | "align_top" | "align_center_v"
+        | "align_bottom" => {
+            let flat = matches!(name, "align_left" | "align_center_h" | "align_right");
+            // -1, 0, 1: near edge, middle, far edge.
+            let k = match name {
+                "align_left" | "align_top" => -1.0,
+                "align_right" | "align_bottom" => 1.0,
+                _ => 0.0,
+            };
+            let at = |along: f32, across: f32| {
+                c + if flat { vec2(along, across) } else { vec2(across, along) }
+            };
+            p.line_segment([at(k * 6.5, -7.0), at(k * 6.5, 7.0)], thin);
+            for (across, len) in [(-3.0, 10.0), (3.0, 6.0)] {
+                let mid = k * (4.5 - len * 0.5);
+                let half = if flat { vec2(len * 0.5, 1.6) } else { vec2(1.6, len * 0.5) };
+                p.rect_filled(Rect::from_center_size(at(mid, across), half * 2.0), 0.8, color);
+            }
+        }
         "lock" => {
             p.rect_stroke(
                 Rect::from_center_size(c + vec2(0.0, 2.5), vec2(10.0, 7.5)),

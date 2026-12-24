@@ -534,15 +534,7 @@ impl App {
                 ui.add_space(4.0);
 
                 let active_path = self.tabs[self.active].path.clone();
-                let mut open_path = None;
-                let mut new_in_dir = None;
-                let mut rename_file: Option<(PathBuf, String)> = None;
-                let mut dup_file: Option<PathBuf> = None;
-                let mut del_file: Option<PathBuf> = None;
-                let mut rename_folder: Option<(PathBuf, String)> = None;
-                let mut refresh_idx: Option<usize> = None;
-                let mut remove_idx = None;
-                let mut changed = false;
+                let mut actions: Vec<ProjectAction> = vec![];
 
                 // Reserve 38px at bottom for pinned Settings row
                 let scroll_h = (ui.available_height() - 40.0).max(80.0);
@@ -562,29 +554,14 @@ impl App {
                                 );
                             });
                         } else {
-                            for (i, p) in self.projects.iter_mut().enumerate() {
-                                let (act, tog) = p.ui(
+                            for p in &mut self.projects {
+                                actions.extend(p.ui(
                                     ui,
                                     active_path.as_deref(),
                                     pal,
+                                    &mut self.open_dirs,
                                     &mut self.sidebar_rename,
-                                );
-                                changed |= tog;
-                                match act {
-                                    ProjectAction::Open(path) => open_path = Some(path),
-                                    ProjectAction::NewInFolder(dir) => new_in_dir = Some(dir),
-                                    ProjectAction::RenameFile(path, name) => {
-                                        rename_file = Some((path, name))
-                                    }
-                                    ProjectAction::DuplicateFile(path) => dup_file = Some(path),
-                                    ProjectAction::DeleteFile(path) => del_file = Some(path),
-                                    ProjectAction::RenameFolder(path, name) => {
-                                        rename_folder = Some((path, name))
-                                    }
-                                    ProjectAction::Refresh => refresh_idx = Some(i),
-                                    ProjectAction::Remove => remove_idx = Some(i),
-                                    ProjectAction::None => {}
-                                }
+                                ));
                             }
                         }
 
@@ -772,33 +749,28 @@ impl App {
                     }
                 });
 
-                if let Some(i) = refresh_idx {
-                    self.projects[i].refresh();
-                }
-                if let Some(i) = remove_idx {
-                    self.projects.remove(i);
-                    changed = true;
-                }
-                if changed {
-                    self.prefs();
-                }
-                if let Some((path, name)) = rename_folder {
-                    self.rename_project_folder(path, name);
-                }
-                if let Some((path, name)) = rename_file {
-                    self.rename_drawing_file(path, name);
-                }
-                if let Some(path) = dup_file {
-                    self.duplicate_drawing_file(path);
-                }
-                if let Some(path) = del_file {
-                    self.delete_drawing_file(path);
-                }
-                if let Some(path) = open_path {
-                    self.open(path);
-                }
-                if let Some(dir) = new_in_dir {
-                    self.new_in_folder(dir);
+                for action in actions {
+                    match action {
+                        ProjectAction::Open(path) => self.open(path),
+                        ProjectAction::NewDrawing(dir) => self.new_in_folder(dir),
+                        ProjectAction::NewFolder(dir) => self.new_subfolder(dir),
+                        ProjectAction::RenameProject(path, name) => self.rename_project_folder(path, name),
+                        ProjectAction::RenameEntry(path, name) => self.rename_entry(path, name),
+                        ProjectAction::Duplicate(path) => self.duplicate_drawing_file(path),
+                        ProjectAction::Move(src, dir) => self.move_entry(src, dir),
+                        ProjectAction::Trash(path) => self.trash_entry(path),
+                        ProjectAction::Reveal(path) => self.reveal(path),
+                        ProjectAction::Refresh(path) => {
+                            if let Some(p) = self.projects.iter_mut().find(|p| p.path == path) {
+                                p.refresh();
+                            }
+                        }
+                        ProjectAction::Remove(path) => {
+                            self.projects.retain(|p| p.path != path);
+                            self.prefs();
+                        }
+                        ProjectAction::Toggled => self.prefs(),
+                    }
                 }
             });
     }
@@ -1067,31 +1039,45 @@ impl App {
                 });
         }
 
+        let show_props = !self.menu_open
+            && (self.editor.edit.is_some()
+                || !self.tabs[self.active].sel.is_empty()
+                || !matches!(self.editor.tool, "select" | "hand" | "eraser" | "laser"));
+
         // Subtle Excalidraw helper hint centered right beneath toolbar
         let arrow_binding_hint = self.editor.tool == "arrow"
+            || wiring::is_connector_tool(self.editor.tool)
             || matches!(self.editor.gesture, editor::Gesture::DragPoint { .. });
         if !self.more_tools_open
             && (arrow_binding_hint || !self.tabs[self.active].has_visible_elements())
         {
             let hint_text = if arrow_binding_hint {
-                "Hold Ctrl to disable binding, or Alt to bind at a fixed point"
+                if self.editor.multi.is_some() {
+                    "Click to add a corner · click a pin or shape to connect · Enter, Esc or double-click to finish · Backspace removes a corner"
+                } else {
+                    "Drag, or click to place corner by corner · Ctrl: don't connect · Alt: connect at this exact spot"
+                }
             } else {
                 "To move canvas, hold Scroll wheel or Space while dragging, or use the hand tool"
             };
             let hint_y = f.top() + 64.0;
             let painter = ctx.layer_painter(LayerId::new(Order::Middle, Id::new("canvas-hint")));
-            painter.text(
-                pos2(f.center().x, hint_y),
-                Align2::CENTER_TOP,
-                hint_text,
-                FontId::proportional(12.0),
-                pal.text_muted.gamma_multiply(0.76),
-            );
+            let color = pal.text_muted.gamma_multiply(0.76);
+            let galley = painter.layout_no_wrap(hint_text.to_owned(), FontId::proportional(12.0), color);
+            // Slide aside for the properties panel; skip it when there is no room at all.
+            let w = galley.size().x;
+            let left = if show_props { f.left() + 252.0 } else { f.left() + 14.0 };
+            let x = (f.center().x - w * 0.5).max(left);
+            if x + w < f.right() - 8.0 {
+                painter.galley(pos2(x.round(), hint_y), galley, color);
+            }
         }
 
-        // 3. TOP-RIGHT FLOATING LIBRARY BUTTON
+        // 3. TOP-RIGHT FLOATING LIBRARY BUTTON (drops below the toolbar in narrow windows)
+        let crowded = toolbar_x + last_tb_w > f.right() - 112.0;
+        let library_y = f.top() + if crowded { 66.0 } else { 14.0 };
         Area::new(Id::new("excali-library-btn"))
-            .fixed_pos(pos2(f.right() - 104.0, f.top() + 14.0))
+            .fixed_pos(pos2(f.right() - 104.0, library_y))
             .order(Order::Foreground)
             .show(ctx, |ui| {
                 if !enabled {
@@ -1143,10 +1129,6 @@ impl App {
             });
 
         // 4. LEFT FLOATING PROPERTIES INSPECTOR ISLAND (auto-shown when drawing, editing text, or element selected!)
-        let show_props = !self.menu_open
-            && (self.editor.edit.is_some()
-                || !self.tabs[self.active].sel.is_empty()
-                || !matches!(self.editor.tool, "select" | "hand" | "eraser" | "laser"));
         if show_props {
             Area::new(Id::new("excali-properties"))
                 .fixed_pos(pos2(f.left() + 14.0, f.top() + 66.0))
@@ -1160,8 +1142,11 @@ impl App {
                         .inner_margin(Margin::same(12))
                         .show(ui, |ui| {
                             ui.set_width(202.0);
+                            // An Area otherwise keeps last frame's height and hides new sections.
+                            let max_h = (f.height() - 150.0).max(200.0);
+                            ui.set_max_height(max_h);
                             ScrollArea::vertical()
-                                .max_height((f.height() - 135.0).max(200.0))
+                                .max_height(max_h)
                                 .show(ui, |ui| {
                                     self.render_properties_panel(ui, ctx, pal);
                                 });
@@ -1178,7 +1163,7 @@ impl App {
                 if !enabled {
                     ui.disable();
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
 
                     // Zoom pill: [ − ] [ 100% ] [ + ]  (outer height = 28 + 6 + 2 = 36px)
@@ -1349,9 +1334,15 @@ impl App {
         let t = &self.tabs[self.active];
         let sel_count = t.sel.len();
         let editing_text = self.editor.edit.is_some();
-        let has_arrow = !editing_text
-            && (self.editor.tool == "arrow"
-                || t.sel.iter().any(|&i| kind(&t.elems()[i]) == "arrow"));
+        // Only free-standing connectors; the stubs inside a component are not editable lines.
+        let connector = t
+            .sel
+            .iter()
+            .map(|&i| &t.elems()[i])
+            .find(|e| connect::is_connector(e) && (kind(e) == "arrow" || e["groupIds"][0].is_null()))
+            .cloned();
+        let has_connector =
+            !editing_text && (wiring::is_connector_tool(self.editor.tool) || connector.is_some());
         let has_text = editing_text
             || self.editor.tool == "text"
             || t.sel.iter().any(|&i| {
@@ -1359,7 +1350,10 @@ impl App {
             });
         let has_shape = !editing_text
             && (matches!(self.editor.tool, "rectangle" | "diamond" | "ellipse")
-                || t.sel.iter().any(|&i| is_container_shape(&t.elems()[i])));
+                || t.sel.iter().any(|&i| {
+                    let e = &t.elems()[i];
+                    is_container_shape(e) || (kind(e) == "line" && !connect::is_connector(e))
+                }));
         let text_only = editing_text
             || (self.editor.tool == "text" && sel_count == 0)
             || (sel_count > 0 && t.sel.iter().all(|&i| kind(&t.elems()[i]) == "text"));
@@ -1533,8 +1527,8 @@ impl App {
             }
         });
 
-        // Edges (Sharp / Round) — only shown for shapes/lines (arrows use Arrow type below, matching Excalidraw!)
-        if has_shape || !has_arrow {
+        // Edges (Sharp / Round) — connectors use the line type below instead.
+        if has_shape {
             ui.add_space(8.0);
             section_label(ui, "Edges", pal);
             ui.horizontal(|ui| {
@@ -1560,88 +1554,106 @@ impl App {
         }
         }
 
-        // Arrow type & Arrowheads
-        if has_arrow {
-            ui.add_space(8.0);
-            section_label(ui, "Arrow type", pal);
-            ui.horizontal(|ui| {
-                let mut switch_arrow: Option<(bool, bool)> = None;
-                if pill_btn(
-                    ui,
-                    "Straight",
-                    !self.editor.elbowed && !self.editor.arrow_curved,
-                    pal,
-                ) {
-                    switch_arrow = Some((false, false));
-                }
-                if pill_btn(
-                    ui,
-                    "Curved",
-                    !self.editor.elbowed && self.editor.arrow_curved,
-                    pal,
-                ) {
-                    switch_arrow = Some((false, true));
-                }
-                if pill_btn(ui, "Elbow", self.editor.elbowed, pal) {
-                    switch_arrow = Some((true, false));
-                }
-                if let Some((elbowed, curved)) = switch_arrow {
-                    self.editor.elbowed = elbowed;
-                    self.editor.arrow_curved = curved;
-                    let sel = self.tabs[self.active].sel.clone();
-                    if !sel.is_empty() {
-                        self.tabs[self.active].checkpoint();
-                        for idx in sel {
-                            if kind(&self.tabs[self.active].elems()[idx]) == "arrow"
-                                && self.tabs[self.active].elems()[idx]["locked"] != true
-                            {
-                                bindings::apply_arrow_type(
-                                    &mut self.tabs[self.active],
-                                    idx,
-                                    elbowed,
-                                    curved,
-                                );
-                            }
+        // Line type, direction and arrowheads
+        if has_connector {
+            let tool = self.editor.tool;
+            let current = connector
+                .as_ref()
+                .map_or_else(|| self.editor.path_for_tool(tool), wiring::PathKind::of);
+            let heads = connector.as_ref().map_or(
+                match tool {
+                    "arrow" => (
+                        self.editor.start_arrowhead.map(String::from),
+                        self.editor.end_arrowhead.map(String::from),
+                    ),
+                    _ => (None, None),
+                },
+                |e| {
+                    let head = |k: &str| e[k].as_str().map(String::from);
+                    (head("startArrowhead"), head("endArrowhead"))
+                },
+            );
+
+            if connector.is_some() || tool != "wire" {
+                ui.add_space(8.0);
+                section_label(ui, "Line type", pal);
+                ui.horizontal(|ui| {
+                    for (icon, tip, k) in [
+                        ("path-straight", "Straight", wiring::PathKind::Straight),
+                        ("path-curved", "Curved", wiring::PathKind::Curved),
+                        ("path-elbow", "Elbow: right angles, goes around shapes", wiring::PathKind::Elbow),
+                    ] {
+                        if icons::small_icon_button(ui, icon, tip, current == k, pal).clicked() {
+                            self.set_path_kind(k);
                         }
                     }
-                }
-            });
+                });
+            }
 
-            ui.add_space(6.0);
-            section_label(ui, "Arrowheads (Start / End)", pal);
-            let heads: [(Option<&str>, &str); 5] = [
-                (None, "—"),
-                (Some("arrow"), "→"),
-                (Some("triangle"), "▸"),
-                (Some("bar"), "|"),
-                (Some("dot"), "•"),
-            ];
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("S").small().color(pal.text_muted));
-                for (h, lbl) in heads {
-                    if pill_btn(ui, lbl, self.editor.start_arrowhead == h, pal) {
-                        self.editor.start_arrowhead = h;
-                        self.apply_prop(|e| {
-                            if kind(e) == "arrow" {
-                                e["startArrowhead"] = h.map(|s| json!(s)).unwrap_or(Value::Null);
-                            }
-                        });
+            if connector.is_some() || tool == "arrow" {
+                ui.add_space(8.0);
+                section_label(ui, "Direction", pal);
+                ui.horizontal(|ui| {
+                    for (icon, tip, start, end) in [
+                        ("dir-none", "Plain line", false, false),
+                        ("dir-end", "Arrow at the end", false, true),
+                        ("dir-start", "Arrow at the start", true, false),
+                        ("dir-both", "Both ends (bi-directional)", true, true),
+                    ] {
+                        let active = heads.0.is_some() == start && heads.1.is_some() == end;
+                        if icons::small_icon_button(ui, icon, tip, active, pal).clicked() {
+                            self.set_direction(start, end);
+                        }
                     }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("E").small().color(pal.text_muted));
-                for (h, lbl) in heads {
-                    if pill_btn(ui, lbl, self.editor.end_arrowhead == h, pal) {
-                        self.editor.end_arrowhead = h;
-                        self.apply_prop(|e| {
-                            if kind(e) == "arrow" {
-                                e["endArrowhead"] = h.map(|s| json!(s)).unwrap_or(Value::Null);
+                });
+
+                const STYLES: [(&str, &str, &str); 4] = [
+                    ("arrow", "tip-arrow", "Arrow"),
+                    ("triangle", "tip-triangle", "Triangle"),
+                    ("bar", "tip-bar", "Bar"),
+                    ("dot", "tip-dot", "Dot"),
+                ];
+                for (label, key, head) in [
+                    ("Start tip", "startArrowhead", &heads.0),
+                    ("End tip", "endArrowhead", &heads.1),
+                ] {
+                    let Some(head) = head else { continue };
+                    ui.horizontal(|ui| {
+                        ui.add_sized([50.0, 18.0], Label::new(RichText::new(label).size(11.0).color(pal.text_muted)));
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (style, icon, tip) in STYLES {
+                            if icons::small_icon_button(ui, icon, tip, head == style, pal).clicked() {
+                                if connector.is_none() {
+                                    if key == "startArrowhead" {
+                                        self.editor.start_arrowhead = Some(style);
+                                    } else {
+                                        self.editor.end_arrowhead = Some(style);
+                                    }
+                                }
+                                self.apply_prop(|e| {
+                                    if kind(e) == "arrow" && e[key].is_string() {
+                                        e[key] = json!(style);
+                                    }
+                                });
                             }
-                        });
-                    }
+                        }
+                    });
                 }
-            });
+            }
+
+            if let Some(e) = &connector {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if pill_btn(ui, "Reverse", false, pal) {
+                        self.action(ctx, "arrow_reverse");
+                    }
+                    let bent = connect::meta(e, "manual") == true
+                        || (e["elbowed"] != true && e["points"].as_array().is_some_and(|p| p.len() > 2));
+                    if bent && pill_btn(ui, "Reset path", false, pal) {
+                        self.action(ctx, "arrow_reroute");
+                    }
+                });
+            }
         }
 
         // Font controls (when text or bound text is active)
@@ -1755,17 +1767,15 @@ impl App {
             ui.add_space(8.0);
             section_label(ui, "Layers", pal);
             ui.horizontal(|ui| {
-                if pill_btn(ui, "⇊", false, pal) {
-                    self.action(ctx, "back");
-                }
-                if pill_btn(ui, "↓", false, pal) {
-                    self.action(ctx, "backward");
-                }
-                if pill_btn(ui, "↑", false, pal) {
-                    self.action(ctx, "forward");
-                }
-                if pill_btn(ui, "⇈", false, pal) {
-                    self.action(ctx, "front");
+                for (act, tip) in [
+                    ("back", "Send to back"),
+                    ("backward", "Send backward"),
+                    ("forward", "Bring forward"),
+                    ("front", "Bring to front"),
+                ] {
+                    if icons::small_icon_button(ui, act, tip, false, pal).clicked() {
+                        self.action(ctx, act);
+                    }
                 }
             });
 
@@ -1773,15 +1783,16 @@ impl App {
                 ui.add_space(8.0);
                 section_label(ui, "Align", pal);
                 ui.horizontal(|ui| {
-                    for (lbl, act) in [
-                        ("⇤", "align_left"),
-                        ("↔", "align_center_h"),
-                        ("⇥", "align_right"),
-                        ("⇡", "align_top"),
-                        ("↕", "align_center_v"),
-                        ("⇣", "align_bottom"),
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    for (act, tip) in [
+                        ("align_left", "Align left"),
+                        ("align_center_h", "Align centers horizontally"),
+                        ("align_right", "Align right"),
+                        ("align_top", "Align top"),
+                        ("align_center_v", "Align centers vertically"),
+                        ("align_bottom", "Align bottom"),
                     ] {
-                        if pill_btn(ui, lbl, false, pal) {
+                        if icons::small_icon_button(ui, act, tip, false, pal).clicked() {
                             self.action(ctx, act);
                         }
                     }
@@ -1810,11 +1821,18 @@ impl App {
                 if sel_count >= 2 && pill_btn(ui, "Group", false, pal) {
                     self.action(ctx, "group");
                 }
-                if pill_btn(ui, "Ungroup", false, pal) {
+                let t = &self.tabs[self.active];
+                let grouped = t.sel.iter().any(|&i| {
+                    t.elems()[i]["groupIds"].as_array().is_some_and(|g| !g.is_empty())
+                });
+                if grouped && pill_btn(ui, "Ungroup", false, pal) {
                     self.action(ctx, "ungroup");
                 }
                 if pill_btn(ui, "Lock", false, pal) {
                     self.action(ctx, "lock_toggle");
+                }
+                if pill_btn(ui, "Rotate 90°", false, pal) {
+                    self.action(ctx, "rotate");
                 }
                 if pill_btn(ui, "Flip H", false, pal) {
                     self.action(ctx, "flip_h");
@@ -1830,7 +1848,12 @@ impl App {
         let Some(pos) = self.editor.context_menu_pos else {
             return;
         };
-        let has_sel = !self.tabs[self.active].sel.is_empty();
+        let t = &self.tabs[self.active];
+        let has_sel = !t.sel.is_empty();
+        let has_connector = t.sel.iter().any(|&i| {
+            let e = &t.elems()[i];
+            connect::is_connector(e) && (kind(e) == "arrow" || e["groupIds"][0].is_null())
+        });
         let mut close = false;
         let mut act: Option<&str> = None;
 
@@ -1842,6 +1865,22 @@ impl App {
                     .inner_margin(Margin::same(6))
                     .show(ui, |ui| {
                         ui.set_width(210.0);
+                        if has_connector {
+                            for (lbl, sc, cmd) in [
+                                ("Straight", "", "arrow_straight"),
+                                ("Curved", "", "arrow_curved"),
+                                ("Elbow", "", "arrow_elbow"),
+                                ("Arrows on both ends", "", "arrow_both"),
+                                ("Reverse direction", "", "arrow_reverse"),
+                                ("Reset path", "", "arrow_reroute"),
+                            ] {
+                                if menu_row(ui, lbl, sc, pal) {
+                                    act = Some(cmd);
+                                    close = true;
+                                }
+                            }
+                            ui.separator();
+                        }
                         if has_sel {
                             for (lbl, sc, cmd) in [
                                 ("Duplicate", "Ctrl+D", "duplicate"),
@@ -1853,8 +1892,9 @@ impl App {
                                 ("Send to back", "Ctrl+Shift+[", "back"),
                                 ("Group selection", "Ctrl+G", "group"),
                                 ("Ungroup", "Ctrl+Shift+G", "ungroup"),
-                                ("Flip horizontal", "", "flip_h"),
-                                ("Flip vertical", "", "flip_v"),
+                                ("Rotate 90°", "Ctrl+R", "rotate"),
+                                ("Flip horizontal", "Shift+H", "flip_h"),
+                                ("Flip vertical", "Shift+V", "flip_v"),
                                 ("Lock / Unlock", "Ctrl+Shift+L", "lock_toggle"),
                                 ("Add to library", "", "lib_add"),
                                 ("Delete", "Del", "delete"),
@@ -1901,6 +1941,7 @@ impl App {
         if self.export_dialog {
             let mut open = true;
             Window::new("Export image")
+                .order(Order::Tooltip)
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -2069,9 +2110,8 @@ impl App {
 
                                     // 3. Digital Logic Components (when user types a query like "mux", "and", "dff")
                                     if !q.is_empty() {
-                                        let packs = library_packs::builtin_packs();
                                         let mut comp_hits = vec![];
-                                        for pack in &packs {
+                                        for pack in &self.library.packs {
                                             for cat in &pack.categories {
                                                 for item in &cat.items {
                                                     if item.name.to_lowercase().contains(&q)
@@ -2159,7 +2199,7 @@ impl App {
                     PaletteResult::Cmd(cmd) => self.action(ctx, cmd),
                     PaletteResult::OpenFile(path) => self.open(path),
                     PaletteResult::SwitchTab(idx) => self.switch(idx),
-                    PaletteResult::InsertJson(data) => self.clipboard(ctx, &Event::Paste(data)),
+                    PaletteResult::InsertJson(data) => self.insert_component(ctx, data),
                 }
             }
         }
@@ -2168,6 +2208,7 @@ impl App {
         if self.help_open {
             let mut open = true;
             Window::new("Keyboard shortcuts")
+                .order(Order::Tooltip)
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -2180,12 +2221,19 @@ impl App {
                         .show(ui, |ui| {
                             for (k, desc) in [
                                 ("1–8 / V R D O A L P T", "Select, Rect, Diamond, Ellipse, Arrow, Line, Draw, Text"),
+                                ("W", "Wire: connect pins with right angles"),
+                                ("Drag from a pin", "Start a wire without switching tools"),
+                                ("A, A, A", "Arrow: straight / curved / elbow"),
+                                ("Click, click, ... Enter", "Place arrow, line or wire corner by corner"),
+                                ("Ctrl / Alt while drawing", "Don't connect / connect at this exact spot"),
+                                ("Ctrl+R / Shift+H / Shift+V", "Rotate 90° / Flip horizontal / Flip vertical"),
+                                ("Alt + drag", "Drag out a copy"),
                                 ("9 / 0 (E) / F / K / H", "Image, Eraser, Frame, Laser Pointer, Hand"),
                                 ("Q", "Keep active tool locked"),
                                 ("Double-click shape / Enter", "Add or edit bound text inside shape"),
                                 ("Double-click canvas", "Create standalone text"),
                                 ("Space + drag / Middle drag", "Pan canvas"),
-                                ("Scroll / Ctrl+Scroll", "Zoom around cursor"),
+                                ("Scroll / Ctrl+Scroll", "Pan / Zoom around cursor"),
                                 ("Shift+1 / Ctrl+0", "Zoom to fit / Reset zoom 100%"),
                                 ("Ctrl+B", "Toggle Projects sidebar"),
                                 ("Ctrl+N / Ctrl+W / Ctrl+Tab", "New tab / Close tab / Next tab"),
@@ -2210,6 +2258,7 @@ impl App {
         // Error / info toast dialog
         if let Some(s) = self.message.clone() {
             Window::new("Logic Sketch")
+                .order(Order::Tooltip)
                 .anchor(Align2::CENTER_CENTER, vec2(0.0, 80.0))
                 .collapsible(false)
                 .resizable(false)
@@ -2226,11 +2275,14 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        let (inner, maximized) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().maximized));
+        self.maximized = maximized.unwrap_or(false);
+        if let (Some(r), false) = (inner, self.maximized) {
+            self.window_size = Some([r.width(), r.height()]);
+        }
+
         if ctx.input(|i| i.viewport().close_requested()) {
-            if self.editor.edit.is_some() {
-                let active = self.active;
-                self.editor.commit_text_edit(&mut self.tabs[active]);
-            }
+            self.settle();
             let original = self.active;
             for i in 0..self.tabs.len() {
                 if !self.confirm(i) {
@@ -2243,6 +2295,7 @@ impl eframe::App for App {
         }
 
         self.shortcuts(ctx);
+        self.handle_dropped_files(ctx);
         handle_frameless_window_resize(ctx);
         let pal = Palette::for_mode(self.dark_mode);
         let enabled = self.editor.edit.is_none()
@@ -2254,7 +2307,12 @@ impl eframe::App for App {
 
         if enabled && !self.zen_mode {
             match self.library.ui(ctx, &self.tabs[self.active], pal, self.dark_mode) {
-                Ok(Some(data)) => self.clipboard(ctx, &Event::Paste(data)),
+                Ok(Some((data, false))) => self.insert_component(ctx, data),
+                Ok(Some((data, true))) => {
+                    if ctx.pointer_latest_pos().is_some_and(|p| self.frame.contains(p)) {
+                        self.clipboard(ctx, &Event::Paste(data));
+                    }
+                }
                 Err(e) => self.message = Some(e),
                 _ => {}
             }

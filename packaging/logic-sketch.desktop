@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Logic Sketch
+GenericName=Diagram Editor
+Comment=Hand-drawn diagrams and logic schematics
+Exec=logic-sketch %F
+Icon=logic-sketch
+Categories=Graphics;VectorGraphics;
+Keywords=excalidraw;diagram;schematic;whiteboard;sketch;
+MimeType=application/vnd.excalidraw+json;
+StartupWMClass=logic-sketch
+Terminal=false

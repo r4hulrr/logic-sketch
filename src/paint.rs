@@ -59,7 +59,7 @@ pub fn outline(e: &Value) -> Vec<Pos2> {
                     raw
                 }
             } else if rounded && raw.len() >= 3 {
-                lines::smooth_curve(&raw)
+                lines::curve_through(&raw)
             } else {
                 raw
             }
@@ -85,7 +85,7 @@ pub fn outline(e: &Value) -> Vec<Pos2> {
     pts.into_iter().map(|p| rotate(p, r.center(), a)).collect()
 }
 
-fn seg_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+pub fn seg_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let d = b - a;
     (a + d * ((p - a).dot(d) / d.length_sq().max(0.0001)).clamp(0.0, 1.0)).distance(p)
 }
@@ -154,13 +154,14 @@ pub fn draw(
     images: &mut Images,
     dark: bool,
     dim_for_erase: bool,
+    hops: &[crate::hops::Hop],
 ) {
     if !visible(e) {
         return;
     }
     let project = |pt| world_to_screen(pt, r, t);
     let rect = box_of(e);
-    let pts: Vec<_> = outline(e).into_iter().map(project).collect();
+    let pts: Vec<_> = crate::hops::apply(outline(e), hops).into_iter().map(project).collect();
     if pts.is_empty()
         || !p
             .clip_rect()
@@ -338,33 +339,45 @@ pub fn draw(
 
     // 3. Arrowheads (supports arrow, triangle, bar, dot).
     if kind(e) == "arrow" && pts.len() > 1 {
-        let end_dir = pts[pts.len() - 2];
-        let end_tip = pts[pts.len() - 1];
-        let start_dir = pts[1];
-        let start_tip = pts[0];
-        for (k, tip, base) in [
-            ("endArrowhead", end_tip, end_dir),
-            ("startArrowhead", start_tip, start_dir),
-        ] {
-            if let Some(style) = e[k].as_str() {
-                draw_arrowhead(p, tip, base, style, stroke, t.zoom);
+        for (key, at_start) in [("endArrowhead", false), ("startArrowhead", true)] {
+            if let Some(style) = e[key].as_str() {
+                let tip = if at_start { pts[0] } else { pts[pts.len() - 1] };
+                let (base, len) = lines::head_base(&pts, at_start, 15.0 * t.zoom);
+                draw_arrowhead(p, tip, base, len, style, stroke, t.zoom);
             }
         }
     }
+
+    // 4. Junction dots where a wire joins another wire.
+    for j in crate::connect::junctions(e) {
+        let radius = num(e, "strokeWidth", 2.0) * 0.6 + 2.6;
+        p.circle_filled(project(j), (radius * t.zoom).max(1.5), stroke.color);
+    }
 }
 
-fn draw_arrowhead(p: &Painter, tip: Pos2, base: Pos2, style: &str, stroke: Stroke, zoom: f32) {
+fn draw_arrowhead(
+    p: &Painter,
+    tip: Pos2,
+    base: Pos2,
+    path_len: f32,
+    style: &str,
+    stroke: Stroke,
+    zoom: f32,
+) {
     let dist = base.distance(tip);
     if dist < 0.5 {
         return;
     }
     let dir = (base - tip) / dist;
-    let size = (15.0 * zoom).min(dist * 0.65).max(5.0 * zoom);
+    let size = (15.0 * zoom).min(path_len * 0.45).max(5.0 * zoom);
     match style {
         "arrow" => {
             let a = tip + emath::Rot2::from_angle(0.45) * (dir * size);
             let b = tip + emath::Rot2::from_angle(-0.45) * (dir * size);
-            p.add(Shape::line(vec![a, tip, b], stroke));
+            // Two strokes rather than one sharp mitre, so the tip stays clean at any zoom.
+            p.line_segment([a, tip], stroke);
+            p.line_segment([b, tip], stroke);
+            p.circle_filled(tip, stroke.width * 0.5, stroke.color);
         }
         "triangle" => {
             let a = tip + emath::Rot2::from_angle(0.40) * (dir * size);

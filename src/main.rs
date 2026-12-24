@@ -1,7 +1,9 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod bindings;
+mod connect;
 mod editor;
 mod export;
+mod hops;
 mod icons;
 mod library;
 mod library_packs;
@@ -9,9 +11,12 @@ mod lines;
 mod paint;
 mod platform_gestures;
 mod projects;
+mod route;
 mod scene;
 mod theme;
+mod transform;
 mod window;
+mod wiring;
 
 #[cfg(test)]
 mod tests;
@@ -24,17 +29,19 @@ use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
 use scene::*;
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
 };
 
-pub const MAIN_TOOLS: [(&str, &str, &str); 11] = [
+pub const MAIN_TOOLS: [(&str, &str, &str); 12] = [
     ("hand", "Hand (panning tool) — H", ""),
     ("select", "Selection — V or 1", "V"),
     ("rectangle", "Rectangle — R or 2", "R"),
     ("diamond", "Diamond — D or 3", "D"),
     ("ellipse", "Ellipse — O or 4", "O"),
-    ("arrow", "Arrow — A or 5", "A"),
+    ("arrow", "Arrow — A or 5 (press A again to switch straight / curved / elbow)", "A"),
+    ("wire", "Wire — W: right-angle connection between pins, like a schematic editor", "W"),
     ("line", "Line — L or 6", "L"),
     ("freedraw", "Draw — P or 7", "P"),
     ("text", "Text — T or 8", "T"),
@@ -51,6 +58,7 @@ pub struct App {
     pub editor: Editor,
     pub projects: Vec<Project>,
     pub sidebar_rename: Option<projects::SidebarRename>,
+    pub open_dirs: HashSet<PathBuf>,
     pub side: bool,
     pub dark_mode: bool,
     pub logo_style: u8,
@@ -67,6 +75,9 @@ pub struct App {
     pub need_fit: bool,
     pub custom_stroke_hex: String,
     pub custom_fill_hex: String,
+    /// Last known size while not maximized, restored on the next start.
+    pub window_size: Option<[f32; 2]>,
+    pub maximized: bool,
 }
 
 fn picker() -> FileDialog {
@@ -74,18 +85,19 @@ fn picker() -> FileDialog {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext) -> Self {
+    fn new(cc: &eframe::CreationContext, pref: Prefs) -> Self {
         let ctx = &cc.egui_ctx;
         theme::install_fonts(ctx);
 
-        let pref = Prefs::load();
         theme::apply_visuals(ctx, pref.dark_mode);
 
-        let folder_names = pref.folder_names;
+        let folder_names: std::collections::HashMap<PathBuf, String> =
+            pref.folder_names.into_iter().map(|(p, n)| (canon(&p), n)).collect();
         let projects = pref
             .folders
             .into_iter()
             .map(|(p, x)| {
+                let p = canon(&p);
                 let name = folder_names.get(&p).cloned();
                 Project::new(p, x, name)
             })
@@ -93,20 +105,21 @@ impl App {
         let mut tabs: Vec<_> = pref
             .files
             .into_iter()
-            .filter_map(|p| Tab::open(p).ok())
+            .filter_map(|p| Tab::open(canon(&p)).ok())
             .collect();
         if tabs.is_empty() {
             tabs.push(Tab::new(1));
         }
         let active = tabs
             .iter()
-            .position(|t| t.path.is_some() && t.path == pref.active)
+            .position(|t| t.path.is_some() && t.path == pref.active.as_deref().map(canon))
             .unwrap_or(0);
         let count = tabs.len();
 
         let mut editor = Editor::default();
         editor.grid = pref.grid;
         editor.snap_to_objects = pref.snap_to_objects;
+        editor.arrow_path = wiring::PathKind::from_name(&pref.arrow_path);
 
         let mut app = Self {
             library: library::Library::load(),
@@ -117,6 +130,7 @@ impl App {
             editor,
             projects,
             sidebar_rename: None,
+            open_dirs: pref.open_dirs,
             side: !pref.hide_sidebar,
             dark_mode: pref.dark_mode,
             logo_style: pref.logo_style,
@@ -137,6 +151,8 @@ impl App {
             need_fit: true,
             custom_stroke_hex: "#1e1e1e".into(),
             custom_fill_hex: "#a5d8ff".into(),
+            window_size: pref.window_size,
+            maximized: pref.maximized,
         };
         for arg in std::env::args_os().skip(1) {
             app.open(PathBuf::from(arg));
@@ -169,15 +185,25 @@ impl App {
             grid: self.editor.grid,
             snap_to_objects: self.editor.snap_to_objects,
             logo_style: self.logo_style,
+            open_dirs: self.open_dirs.clone(),
+            arrow_path: self.editor.arrow_path.name().into(),
+            window_size: self.window_size,
+            maximized: self.maximized,
         }
         .save();
     }
 
-    pub fn switch(&mut self, i: usize) {
+    /// Completes anything half-done on the canvas, so it is safe to save or change the scene.
+    pub fn settle(&mut self) {
+        let t = &mut self.tabs[self.active];
         if self.editor.edit.is_some() {
-            let active = self.active;
-            self.editor.commit_text_edit(&mut self.tabs[active]);
+            self.editor.commit_text_edit(t);
         }
+        self.editor.finish_multi(t, false);
+    }
+
+    pub fn switch(&mut self, i: usize) {
+        self.settle();
         self.active = i.min(self.tabs.len().saturating_sub(1));
         self.editor.gesture = Default::default();
         self.editor.context_menu_pos = None;
@@ -185,7 +211,7 @@ impl App {
     }
 
     pub fn open(&mut self, p: PathBuf) {
-        let p = p.canonicalize().unwrap_or(p);
+        let p = canon(&p);
         if let Some(i) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&p)) {
             self.switch(i);
             return;
@@ -220,11 +246,124 @@ impl App {
             self.message = Some(e);
             return;
         }
+        self.unfold(&dir);
+        self.refresh_projects();
+        self.tabs.push(t);
+        self.switch(self.tabs.len() - 1);
+    }
+
+    pub fn refresh_projects(&mut self) {
         for p in &mut self.projects {
             p.refresh();
         }
-        self.tabs.push(t);
-        self.switch(self.tabs.len() - 1);
+    }
+
+    /// Makes sure a folder's contents are visible in the sidebar.
+    fn unfold(&mut self, dir: &Path) {
+        match self.projects.iter_mut().find(|p| p.path == dir) {
+            Some(p) => p.expanded = true,
+            None => {
+                self.open_dirs.insert(dir.to_owned());
+            }
+        }
+    }
+
+    /// Creates a subfolder and starts naming it right in the tree.
+    pub fn new_subfolder(&mut self, parent: PathBuf) {
+        let mut n = 1;
+        let path = loop {
+            let name = if n == 1 { "New folder".to_owned() } else { format!("New folder {n}") };
+            let candidate = parent.join(name);
+            if !candidate.exists() {
+                break candidate;
+            }
+            n += 1;
+        };
+        if let Err(e) = fs::create_dir(&path) {
+            self.message = Some(format!("Could not create the folder: {e}"));
+            return;
+        }
+        self.unfold(&parent);
+        self.refresh_projects();
+        self.sidebar_rename =
+            projects::SidebarRename::new(projects::RenameTarget::Entry(path.clone()), projects::file_name(&path));
+        self.prefs();
+    }
+
+    /// Renames or moves a file or folder on disk and keeps open tabs pointing at it.
+    fn relocate(&mut self, from: &Path, to: &Path) -> bool {
+        // On case-insensitive disks "Foo" and "foo" are the same entry; renaming is still fine.
+        if to.exists() && canon(from) != canon(to) {
+            self.message = Some(format!("\"{}\" already exists there.", projects::file_name(to)));
+            return false;
+        }
+        if let Err(e) = fs::rename(from, to) {
+            self.message = Some(format!("Could not move \"{}\": {e}", projects::file_name(from)));
+            return false;
+        }
+        let moved = |p: &Path| {
+            let rest = p.strip_prefix(from).ok()?;
+            Some(if rest.as_os_str().is_empty() { to.to_owned() } else { to.join(rest) })
+        };
+        for tab in &mut self.tabs {
+            if let Some(new) = tab.path.as_deref().and_then(moved) {
+                tab.label = file_label(&new);
+                tab.path = Some(new);
+            }
+        }
+        self.open_dirs = self.open_dirs.iter().map(|d| moved(d).unwrap_or_else(|| d.clone())).collect();
+        self.refresh_projects();
+        self.prefs();
+        true
+    }
+
+    pub fn rename_entry(&mut self, path: PathBuf, new_name: String) {
+        let is_dir = path.is_dir();
+        let name = new_name.trim();
+        let name = if is_dir { name } else { name.trim_end_matches(".excalidraw").trim() };
+        // Windows also rejects names ending in a dot, and "." / ".." are never real names.
+        if name.is_empty()
+            || name.ends_with('.')
+            || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        {
+            self.message = Some("Choose a name without any of these characters: / \\ : * ? \" < > |".into());
+            return;
+        }
+        let Some(parent) = path.parent() else { return };
+        let to = parent.join(if is_dir { name.to_owned() } else { format!("{name}.excalidraw") });
+        if to != path {
+            self.relocate(&path, &to);
+        }
+    }
+
+    pub fn move_entry(&mut self, src: PathBuf, dir: PathBuf) {
+        let to = dir.join(projects::file_name(&src));
+        if to != src && !dir.starts_with(&src) && self.relocate(&src, &to) {
+            self.unfold(&dir);
+            self.prefs();
+        }
+    }
+
+    /// Opens the system file manager at a file or folder.
+    pub fn reveal(&mut self, path: PathBuf) {
+        let dir = if path.is_dir() { path.as_path() } else { path.parent().unwrap_or(&path) };
+        #[cfg(windows)]
+        let result = if path.is_dir() {
+            std::process::Command::new("explorer").arg(dir).spawn()
+        } else {
+            std::process::Command::new("explorer").arg("/select,").arg(&path).spawn()
+        };
+        #[cfg(target_os = "macos")]
+        let result = std::process::Command::new("open").arg(dir).spawn();
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let result = std::process::Command::new("xdg-open").arg(dir).spawn();
+        match result {
+            // Reap the helper in the background so it does not linger as a zombie process.
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+            }
+            Err(e) => self.message = Some(format!("Could not open the file manager: {e}")),
+        }
     }
 
     pub fn rename_project_folder(&mut self, path: PathBuf, new_name: String) {
@@ -237,47 +376,6 @@ impl App {
             };
             self.prefs();
         }
-    }
-
-    pub fn rename_drawing_file(&mut self, old_path: PathBuf, new_stem: String) {
-        let clean = new_stem
-            .trim()
-            .trim_end_matches(".excalidraw")
-            .trim()
-            .to_owned();
-        if clean.is_empty()
-            || clean.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
-        {
-            self.message = Some("Choose a valid filename without path characters.".into());
-            return;
-        }
-        let Some(parent) = old_path.parent() else {
-            return;
-        };
-        let new_path = parent.join(format!("{clean}.excalidraw"));
-        if new_path == old_path {
-            return;
-        }
-        if new_path.exists() {
-            self.message = Some(format!("{clean}.excalidraw already exists in this folder."));
-            return;
-        }
-        let old_canon = old_path.canonicalize().unwrap_or_else(|_| old_path.clone());
-        if let Err(e) = fs::rename(&old_path, &new_path) {
-            self.message = Some(format!("Could not rename drawing: {e}"));
-            return;
-        }
-        let new_canon = new_path.canonicalize().unwrap_or(new_path);
-        for tab in &mut self.tabs {
-            if tab.path.as_ref() == Some(&old_canon) || tab.path.as_ref() == Some(&old_path) {
-                tab.path = Some(new_canon.clone());
-                tab.label = file_label(&new_canon);
-            }
-        }
-        for p in &mut self.projects {
-            p.refresh();
-        }
-        self.prefs();
     }
 
     pub fn duplicate_drawing_file(&mut self, src_path: PathBuf) {
@@ -302,43 +400,51 @@ impl App {
             self.message = Some(format!("Could not duplicate drawing: {e}"));
             return;
         }
-        for p in &mut self.projects {
-            p.refresh();
-        }
+        self.refresh_projects();
         self.open(dst);
     }
 
-    pub fn delete_drawing_file(&mut self, path: PathBuf) {
-        let label = file_label(&path);
+    /// Moves a drawing or folder to the system trash and closes the tabs that showed it.
+    pub fn trash_entry(&mut self, path: PathBuf) {
+        let name = projects::file_name(&path);
+        let what = if path.is_dir() {
+            format!("Move the folder \"{name}\" and everything in it to the trash?")
+        } else {
+            format!("Move \"{name}\" to the trash?")
+        };
         if MessageDialog::new()
-            .set_title("Delete drawing")
-            .set_description(format!("Permanently delete \"{label}.excalidraw\" from disk?"))
+            .set_title("Move to trash")
+            .set_description(what)
             .set_buttons(MessageButtons::YesNo)
             .show()
             != MessageDialogResult::Yes
         {
             return;
         }
-        let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
-        if let Err(e) = fs::remove_file(&path) {
-            self.message = Some(format!("Could not delete drawing: {e}"));
+        if let Err(e) = trash::delete(&path) {
+            self.message = Some(format!("Could not move \"{name}\" to the trash: {e}"));
             return;
         }
-        if let Some(i) = self
+        self.forget_entry(&path);
+    }
+
+    /// Drops tabs and folding state of something that no longer exists on disk.
+    fn forget_entry(&mut self, path: &Path) {
+        self.settle();
+        let current = self.tabs[self.active].path.clone();
+        self.tabs.retain(|t| !t.path.as_deref().is_some_and(|p| p.starts_with(path)));
+        if self.tabs.is_empty() {
+            self.count += 1;
+            self.tabs.push(Tab::new(self.count));
+        }
+        self.active = self
             .tabs
             .iter()
-            .position(|t| t.path.as_ref() == Some(&canon) || t.path.as_ref() == Some(&path))
-        {
-            self.tabs.remove(i);
-            if self.tabs.is_empty() {
-                self.count += 1;
-                self.tabs.push(Tab::new(self.count));
-            }
-            self.active = self.active.min(self.tabs.len() - 1);
-        }
-        for p in &mut self.projects {
-            p.refresh();
-        }
+            .position(|t| t.path.is_some() && t.path == current)
+            .unwrap_or(self.active.min(self.tabs.len() - 1));
+        self.editor.gesture = Default::default();
+        self.open_dirs.retain(|d| !d.starts_with(path));
+        self.refresh_projects();
         self.prefs();
     }
 
@@ -373,10 +479,7 @@ impl App {
     }
 
     pub fn save(&mut self, as_copy: bool) -> bool {
-        if self.editor.edit.is_some() {
-            let active = self.active;
-            self.editor.commit_text_edit(&mut self.tabs[active]);
-        }
+        self.settle();
         let t = &self.tabs[self.active];
         let mut p = if as_copy { None } else { t.path.clone() };
         if p.is_none() {
@@ -407,7 +510,7 @@ impl App {
             p = Some(path);
         }
         let path = p.unwrap();
-        let path = path.canonicalize().unwrap_or(path);
+        let path = canon(&path);
         if self
             .tabs
             .iter()
@@ -457,11 +560,17 @@ impl App {
         else {
             return;
         };
+        self.insert_image(&path, self.frame.center());
+    }
+
+    /// Places an image file on the canvas, centred at a screen position.
+    pub fn insert_image(&mut self, path: &Path, at: Pos2) {
+        self.settle();
         let result = (|| -> Result<(), String> {
-            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            let bytes = fs::read(path).map_err(|e| e.to_string())?;
             let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
             let t = &mut self.tabs[self.active];
-            let w = paint::screen_to_world(self.frame.center(), self.frame, t);
+            let w = paint::screen_to_world(at, self.frame, t);
             let scale = (460.0 / img.width().max(img.height()) as f32).min(1.0);
             let size = vec2(img.width() as f32, img.height() as f32) * scale;
             let mut e = element("image", w - size / 2.0, "#1e1e1e", 1.0, "transparent");
@@ -495,7 +604,35 @@ impl App {
         }
     }
 
+    /// Files dragged in from the system: drawings open in tabs, images land on the canvas.
+    fn handle_dropped_files(&mut self, ctx: &Context) {
+        let files = ctx.input(|i| i.raw.dropped_files.clone());
+        for path in files.into_iter().filter_map(|f| f.path) {
+            if path.is_dir() {
+                self.add_project(path);
+            } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("excalidraw")) {
+                self.open(path);
+            } else {
+                let at = ctx.pointer_latest_pos().filter(|p| self.frame.contains(*p));
+                self.insert_image(&path, at.unwrap_or(self.frame.center()));
+            }
+        }
+    }
+
+    fn add_project(&mut self, path: PathBuf) {
+        let path = canon(&path);
+        if let Some(p) = self.projects.iter_mut().find(|p| p.path == path) {
+            p.expanded = true;
+            p.refresh();
+        } else {
+            self.projects.push(Project::new(path, true, None));
+        }
+        self.side = true;
+        self.prefs();
+    }
+
     pub fn export_file(&mut self, png: bool) {
+        self.settle();
         let ext = if png { "png" } else { "svg" };
         let t = &self.tabs[self.active];
         if let Some(mut path) = FileDialog::new()
@@ -518,6 +655,21 @@ impl App {
     }
 
     pub fn action(&mut self, ctx: &Context, a: &str) {
+        // Undo while clicking out a connector takes back the last corner first.
+        if a == "undo" && self.editor.multi.as_ref().is_some_and(|m| m.committed.len() > 1) {
+            self.editor.undo_multi_point();
+            return;
+        }
+        let view_only = matches!(
+            a,
+            "fit" | "zoom_reset" | "zoom_in" | "zoom_out" | "side" | "theme" | "grid" | "snap" | "zen" | "library" | "help"
+        );
+        if !view_only && self.editor.multi.is_some() {
+            self.editor.finish_multi(&mut self.tabs[self.active], false);
+            if a == "undo" {
+                return;
+            }
+        }
         match a {
             "new" => {
                 self.count += 1;
@@ -533,14 +685,7 @@ impl App {
             }
             "folder" => {
                 if let Some(path) = FileDialog::new().pick_folder() {
-                    if let Some(p) = self.projects.iter_mut().find(|p| p.path == path) {
-                        p.expanded = true;
-                        p.refresh();
-                    } else {
-                        self.projects.push(Project::new(path, true, None));
-                    }
-                    self.side = true;
-                    self.prefs();
+                    self.add_project(path);
                 }
             }
             "export_dialog" => {
@@ -576,7 +721,10 @@ impl App {
                     self.switch(self.active.min(self.tabs.len() - 1));
                 }
             }
-            "undo" | "redo" => self.tabs[self.active].history(a == "redo"),
+            "undo" | "redo" => {
+                self.editor.gesture = Default::default();
+                self.tabs[self.active].history(a == "redo");
+            }
             "delete" => self.tabs[self.active].delete(),
             "fit" => {
                 self.fit_animated(true);
@@ -647,40 +795,36 @@ impl App {
                     }
                 }
             }
-            "flip_h" | "flip_v" => {
+            "flip_h" | "flip_v" | "rotate" => {
                 let t = &mut self.tabs[self.active];
                 if !t.sel.is_empty() {
                     t.checkpoint();
-                    let horiz = a == "flip_h";
-                    let sel = t.sel.clone();
-                    for &i in &sel {
-                        let e = &mut t.elems_mut()[i];
-                        if e["points"].is_array() {
-                            let b = box_of(e);
-                            let c = b.center();
-                            let pts: Vec<Pos2> = points(e)
-                                .into_iter()
-                                .map(|pt| {
-                                    if horiz {
-                                        pos2(2.0 * c.x - pt.x, pt.y)
-                                    } else {
-                                        pos2(pt.x, 2.0 * c.y - pt.y)
-                                    }
-                                })
-                                .collect();
-                            set_points(e, &pts);
-                        } else if kind(e) == "image" {
-                            let idx = if horiz { 0 } else { 1 };
-                            let cur = e["scale"][idx].as_i64().unwrap_or(1);
-                            e["scale"][idx] = json!(-cur);
-                        } else {
-                            let ang = num(e, "angle", 0.0);
-                            e["angle"] = json!(-ang);
-                        }
-                        touch(e);
+                    match a {
+                        "rotate" => transform::rotate_90(t),
+                        _ => transform::flip(t, a == "flip_h"),
                     }
-                    bindings::refresh(t, &sel, false);
+                    bindings::refresh(t, &t.sel.clone(), false);
                 }
+            }
+            "arrow_straight" | "arrow_curved" | "arrow_elbow" => {
+                self.set_path_kind(wiring::PathKind::from_name(&a[6..]));
+            }
+            "arrow_none" | "arrow_end" | "arrow_start" | "arrow_both" => {
+                self.set_direction(matches!(a, "arrow_start" | "arrow_both"), matches!(a, "arrow_end" | "arrow_both"));
+            }
+            "arrow_reverse" | "arrow_reroute" => {
+                let t = &mut self.tabs[self.active];
+                t.checkpoint();
+                for i in t.sel.clone() {
+                    if connect::is_connector(&t.elems()[i]) && t.elems()[i]["locked"] != true {
+                        if a == "arrow_reverse" {
+                            bindings::reverse(t, i);
+                        } else {
+                            bindings::reset_path(t, i);
+                        }
+                    }
+                }
+                bindings::refresh(t, &t.sel.clone(), false);
             }
             "all" => {
                 let t = &mut self.tabs[self.active];
@@ -724,61 +868,8 @@ impl App {
             "duplicate" => {
                 let t = &mut self.tabs[self.active];
                 if !t.sel.is_empty() {
-                    // Gather selected elements plus their bound text.
-                    let mut source_indices = t.sel.clone();
-                    let sel_ids: Vec<String> = source_indices
-                        .iter()
-                        .filter_map(|&i| t.elems()[i]["id"].as_str().map(String::from))
-                        .collect();
-                    for (idx, e) in t.elems().iter().enumerate() {
-                        if visible(e) {
-                            if let Some(cid) = e["containerId"].as_str() {
-                                if sel_ids.iter().any(|s| s == cid)
-                                    && !source_indices.contains(&idx)
-                                {
-                                    source_indices.push(idx);
-                                }
-                            }
-                        }
-                    }
-                    let elements: Vec<_> =
-                        source_indices.iter().map(|i| t.elems()[*i].clone()).collect();
-                    let mut remap = std::collections::HashMap::new();
-                    for e in &elements {
-                        if let Some(old) = e["id"].as_str() {
-                            remap.insert(old.to_owned(), id());
-                        }
-                    }
                     t.checkpoint();
-                    t.sel.clear();
-                    for mut e in elements {
-                        let is_bound_text = e["containerId"].is_string();
-                        if let Some(old) = e["id"].as_str().map(String::from) {
-                            if let Some(new_id) = remap.get(&old) {
-                                e["id"] = json!(new_id);
-                            }
-                        }
-                        let p = xy(&e) + vec2(20.0, 20.0);
-                        e["x"] = json!(p.x);
-                        e["y"] = json!(p.y);
-                        e["groupIds"] = json!([]);
-                        e["boundElements"] = json!([]);
-                        if let Some(old_cid) = e["containerId"].as_str().map(String::from) {
-                            e["containerId"] = remap
-                                .get(&old_cid)
-                                .map(|v| json!(v))
-                                .unwrap_or(Value::Null);
-                        }
-                        for k in ["startBinding", "endBinding", "frameId"] {
-                            e[k] = Value::Null;
-                        }
-                        touch(&mut e);
-                        let i = t.elems().len();
-                        if !is_bound_text {
-                            t.sel.push(i);
-                        }
-                        t.elems_mut().push(e);
-                    }
+                    transform::duplicate(t, vec2(20.0, 20.0));
                 }
             }
             "next" | "prev" => {
@@ -862,68 +953,82 @@ impl App {
         if t.sel.len() < 2 {
             return;
         }
-        let boxes: Vec<(usize, Rect)> = t
+        t.checkpoint();
+        transform::align(t, mode);
+        bindings::refresh(t, &t.sel.clone(), false);
+    }
+
+    /// Sets the path style of the selected connectors, or of the active tool.
+    pub fn set_path_kind(&mut self, kind: wiring::PathKind) {
+        use wiring::PathKind;
+        let t = &mut self.tabs[self.active];
+        let picked: Vec<usize> = t
             .sel
             .iter()
-            .map(|&i| (i, box_of(&t.elems()[i])))
+            .copied()
+            .filter(|&i| connect::is_connector(&t.elems()[i]) && t.elems()[i]["locked"] != true)
             .collect();
-        let union = boxes
-            .iter()
-            .map(|(_, b)| *b)
-            .reduce(|a, b| a.union(b))
-            .unwrap();
-        t.checkpoint();
-        let sel = t.sel.clone();
-
-        match mode {
-            "dist_h" if boxes.len() >= 3 => {
-                let mut sorted = boxes;
-                sorted.sort_by(|a, b| a.1.center().x.total_cmp(&b.1.center().x));
-                let first_c = sorted.first().unwrap().1.center().x;
-                let last_c = sorted.last().unwrap().1.center().x;
-                let step = (last_c - first_c) / (sorted.len() - 1) as f32;
-                for (k, (idx, b)) in sorted.iter().enumerate() {
-                    let dx = (first_c + step * k as f32) - b.center().x;
-                    let p = xy(&t.elems()[*idx]) + vec2(dx, 0.0);
-                    t.elems_mut()[*idx]["x"] = json!(p.x);
-                    touch(&mut t.elems_mut()[*idx]);
-                }
-            }
-            "dist_v" if boxes.len() >= 3 => {
-                let mut sorted = boxes;
-                sorted.sort_by(|a, b| a.1.center().y.total_cmp(&b.1.center().y));
-                let first_c = sorted.first().unwrap().1.center().y;
-                let last_c = sorted.last().unwrap().1.center().y;
-                let step = (last_c - first_c) / (sorted.len() - 1) as f32;
-                for (k, (idx, b)) in sorted.iter().enumerate() {
-                    let dy = (first_c + step * k as f32) - b.center().y;
-                    let p = xy(&t.elems()[*idx]) + vec2(0.0, dy);
-                    t.elems_mut()[*idx]["y"] = json!(p.y);
-                    touch(&mut t.elems_mut()[*idx]);
-                }
-            }
-            _ => {
-                for (idx, b) in boxes {
-                    let delta = match mode {
-                        "align_left" => vec2(union.left() - b.left(), 0.0),
-                        "align_center_h" => vec2(union.center().x - b.center().x, 0.0),
-                        "align_right" => vec2(union.right() - b.right(), 0.0),
-                        "align_top" => vec2(0.0, union.top() - b.top()),
-                        "align_center_v" => vec2(0.0, union.center().y - b.center().y),
-                        "align_bottom" => vec2(0.0, union.bottom() - b.bottom()),
-                        _ => Vec2::ZERO,
-                    };
-                    let p = xy(&t.elems()[idx]) + delta;
-                    t.elems_mut()[idx]["x"] = json!(p.x);
-                    t.elems_mut()[idx]["y"] = json!(p.y);
-                    touch(&mut t.elems_mut()[idx]);
-                }
-            }
+        let only_lines = !picked.is_empty() && picked.iter().all(|&i| scene::kind(&t.elems()[i]) == "line");
+        if self.editor.tool == "line" || only_lines {
+            self.editor.line_path = kind;
+        } else {
+            self.editor.arrow_path = kind;
         }
-        bindings::refresh(t, &sel, false);
+        if !picked.is_empty() {
+            t.checkpoint();
+            for &i in &picked {
+                bindings::apply_arrow_type(t, i, kind == PathKind::Elbow, kind == PathKind::Curved);
+            }
+            bindings::refresh(t, &picked, false);
+        }
+        self.prefs();
+    }
+
+    /// Chooses which ends of the selected connectors carry an arrowhead.
+    pub fn set_direction(&mut self, start: bool, end: bool) {
+        let t = &mut self.tabs[self.active];
+        let picked: Vec<usize> = t
+            .sel
+            .iter()
+            .copied()
+            .filter(|&i| connect::is_connector(&t.elems()[i]) && t.elems()[i]["locked"] != true)
+            .collect();
+        if picked.is_empty() {
+            self.editor.start_arrowhead = start.then_some("arrow");
+            self.editor.end_arrowhead = end.then_some("arrow");
+            return;
+        }
+        t.checkpoint();
+        for i in picked {
+            let e = &mut t.elems_mut()[i];
+            if start || end {
+                // Only arrows carry heads in the Excalidraw format.
+                e["type"] = json!("arrow");
+            }
+            for (key, on) in [("startArrowhead", start), ("endArrowhead", end)] {
+                if !on {
+                    e[key] = Value::Null;
+                } else if e[key].is_null() {
+                    e[key] = json!("arrow");
+                }
+            }
+            touch(e);
+        }
+    }
+
+    /// Inserts a library component in a free spot near the middle of the view.
+    pub fn insert_component(&mut self, ctx: &Context, data: String) {
+        self.paste(ctx, &Event::Paste(data), true);
     }
 
     pub fn clipboard(&mut self, ctx: &Context, ev: &Event) {
+        self.paste(ctx, ev, false);
+    }
+
+    fn paste(&mut self, ctx: &Context, ev: &Event, at_center: bool) {
+        if matches!(ev, Event::Copy | Event::Cut | Event::Paste(_)) {
+            self.settle();
+        }
         let t = &mut self.tabs[self.active];
         match ev {
             Event::Copy | Event::Cut => {
@@ -983,14 +1088,22 @@ impl App {
                     els.push(e);
                 }
                 let b = els.iter().map(box_of).reduce(|a, b| a.union(b)).unwrap();
-                let target = paint::screen_to_world(
-                    ctx.pointer_hover_pos()
-                        .filter(|p| self.frame.contains(*p))
-                        .unwrap_or(self.frame.center()),
-                    self.frame,
-                    t,
-                );
-                let offset = target - b.center();
+                let pointer =
+                    ctx.pointer_hover_pos().filter(|p| self.frame.contains(*p) && !at_center);
+                let target =
+                    paint::screen_to_world(pointer.unwrap_or(self.frame.center()), self.frame, t);
+                let mut offset = target - b.center();
+                if at_center {
+                    // Repeated inserts line up next to each other instead of piling up.
+                    let taken: Vec<Rect> = t.elems().iter().filter(|e| visible(e)).map(box_of).collect();
+                    for _ in 0..40 {
+                        let spot = b.translate(offset);
+                        if !taken.iter().any(|r| r.intersects(spot)) {
+                            break;
+                        }
+                        offset.x += (b.width() + 60.0).min(240.0);
+                    }
+                }
                 t.checkpoint();
                 t.sel.clear();
                 if let Some(files) = data.as_ref().and_then(|v| v["files"].as_object()) {
@@ -998,65 +1111,8 @@ impl App {
                         t.scene["files"][k] = v.clone();
                     }
                 }
-                let mut remap = std::collections::HashMap::new();
-                for e in &els {
-                    if let Some(old) = e["id"].as_str() {
-                        remap.insert(old.to_owned(), id());
-                    }
-                    if let Some(gs) = e["groupIds"].as_array() {
-                        for g in gs.iter().filter_map(|v| v.as_str()) {
-                            remap.entry(g.into()).or_insert_with(id);
-                        }
-                    }
-                }
-                fn replace_ids(v: &mut Value, m: &std::collections::HashMap<String, String>) {
-                    match v {
-                        Value::String(s) => {
-                            if let Some(n) = m.get(s) {
-                                *s = n.clone();
-                            }
-                        }
-                        Value::Array(v) => {
-                            for x in v {
-                                replace_ids(x, m);
-                            }
-                        }
-                        Value::Object(v) => {
-                            for x in v.values_mut() {
-                                replace_ids(x, m);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                for mut e in els {
-                    if !visible(&e) {
-                        continue;
-                    }
-                    let is_bound = e["containerId"].is_string();
-                    for k in [
-                        "id",
-                        "groupIds",
-                        "containerId",
-                        "frameId",
-                        "boundElements",
-                        "startBinding",
-                        "endBinding",
-                    ] {
-                        if let Some(v) = e.get_mut(k) {
-                            replace_ids(v, &remap);
-                        }
-                    }
-                    let p = xy(&e) + offset;
-                    e["x"] = json!(p.x);
-                    e["y"] = json!(p.y);
-                    e["seed"] = json!(random_seed());
-                    let i = t.elems().len();
-                    if !is_bound {
-                        t.sel.push(i);
-                    }
-                    t.elems_mut().push(e);
-                }
+                els.retain(visible);
+                t.sel = transform::append(t, transform::fresh_copies(els), offset);
                 self.editor.tool = "select";
             }
             _ => {}
@@ -1070,16 +1126,28 @@ impl App {
         {
             return;
         }
+        // Typing in the hex or library search field must not switch tools.
+        if ctx.memory(|m| m.focused()).is_some_and(|id| TextEdit::load_state(ctx, id).is_some()) {
+            return;
+        }
         for ev in ctx.input(|i| i.events.clone()) {
             self.clipboard(ctx, &ev);
             let Event::Key {
                 key,
                 pressed: true,
                 modifiers: m,
+                physical_key,
                 ..
             } = ev
             else {
                 continue;
+            };
+            // With Shift held the key arrives as the symbol it types ("!" instead of "1").
+            let key = match (key, physical_key) {
+                (Key::Exclamationmark, _) | (_, Some(Key::Num1)) if m.shift => Key::Num1,
+                (Key::OpenCurlyBracket, _) => Key::OpenBracket,
+                (Key::CloseCurlyBracket, _) => Key::CloseBracket,
+                _ => key,
             };
             if m.command && m.alt {
                 match key {
@@ -1116,6 +1184,7 @@ impl App {
                     (Key::Z, false) => "undo",
                     (Key::A, _) => "all",
                     (Key::D, _) => "duplicate",
+                    (Key::R, _) => "rotate",
                     (Key::G, true) => "ungroup",
                     (Key::G, false) => "group",
                     (Key::L, true) => "lock_toggle",
@@ -1131,32 +1200,25 @@ impl App {
                 if !a.is_empty() {
                     self.action(ctx, a);
                 }
+            } else if self.editor.multi.is_some()
+                && matches!(key, Key::Escape | Key::Enter | Key::Backspace | Key::Delete)
+            {
+                if matches!(key, Key::Escape | Key::Enter) {
+                    self.editor.finish_multi(&mut self.tabs[self.active], false);
+                } else {
+                    self.editor.undo_multi_point();
+                }
             } else {
                 match key {
                     Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown => {
-                        let t = &mut self.tabs[self.active];
-                        if !t.sel.is_empty() {
-                            let step = if m.shift { 10.0 } else { 1.0 };
-                            let delta = match key {
-                                Key::ArrowLeft => vec2(-step, 0.0),
-                                Key::ArrowRight => vec2(step, 0.0),
-                                Key::ArrowUp => vec2(0.0, -step),
-                                _ => vec2(0.0, step),
-                            };
-                            t.checkpoint();
-                            let sel = t.sel.clone();
-                            for &i in &sel {
-                                let e = &mut t.elems_mut()[i];
-                                if e["locked"] == true {
-                                    continue;
-                                }
-                                let pos = xy(e) + delta;
-                                e["x"] = json!(pos.x);
-                                e["y"] = json!(pos.y);
-                                touch(e);
-                            }
-                            bindings::refresh(t, &sel, false);
-                        }
+                        let step = if m.shift { 10.0 } else { 1.0 };
+                        let delta = match key {
+                            Key::ArrowLeft => vec2(-step, 0.0),
+                            Key::ArrowRight => vec2(step, 0.0),
+                            Key::ArrowUp => vec2(0.0, -step),
+                            _ => vec2(0.0, step),
+                        };
+                        self.editor.nudge(&mut self.tabs[self.active], delta);
                     }
                     Key::Enter => {
                         let t = &mut self.tabs[self.active];
@@ -1194,12 +1256,23 @@ impl App {
                     Key::Questionmark => self.action(ctx, "help"),
                     Key::Slash if m.shift => self.action(ctx, "help"),
                     Key::Q => self.editor.sticky = !self.editor.sticky,
+                    Key::H if m.shift => self.action(ctx, "flip_h"),
+                    Key::V if m.shift => self.action(ctx, "flip_v"),
+                    Key::R if m.shift => self.action(ctx, "rotate"),
                     Key::H => self.editor.tool = "hand",
                     Key::V | Key::Num1 => self.editor.tool = "select",
                     Key::R | Key::Num2 => self.editor.tool = "rectangle",
                     Key::D | Key::Num3 => self.editor.tool = "diamond",
                     Key::O | Key::Num4 => self.editor.tool = "ellipse",
-                    Key::A | Key::Num5 => self.editor.tool = "arrow",
+                    Key::A | Key::Num5 => {
+                        // Pressing it again cycles through straight, curved and elbow.
+                        if self.editor.tool == "arrow" && self.editor.multi.is_none() {
+                            self.editor.arrow_path = self.editor.arrow_path.next();
+                            self.prefs();
+                        }
+                        self.editor.tool = "arrow";
+                    }
+                    Key::W => self.editor.tool = "wire",
                     Key::L | Key::Num6 => self.editor.tool = "line",
                     Key::P | Key::Num7 => self.editor.tool = "freedraw",
                     Key::T | Key::Num8 => self.editor.tool = "text",
@@ -1274,8 +1347,12 @@ fn main() -> eframe::Result {
             rgba[i..i + 4].copy_from_slice(&color);
         }
     }
+    let pref = Prefs::load();
     let viewport = ViewportBuilder::default()
-        .with_inner_size([1360.0, 860.0])
+        // Lets Linux desktops match the window to its launcher icon (Wayland app ID / X11 class).
+        .with_app_id("logic-sketch")
+        .with_maximized(pref.maximized)
+        .with_inner_size(pref.window_size.unwrap_or([1360.0, 860.0]))
         .with_min_inner_size([720.0, 460.0])
         .with_decorations(false)
         .with_icon(IconData {
@@ -1290,6 +1367,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Logic Sketch",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+        Box::new(|cc| Ok(Box::new(App::new(cc, pref)))),
     )
 }

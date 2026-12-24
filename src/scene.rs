@@ -226,6 +226,19 @@ pub fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Absolute path with links resolved. On Windows the `\\\\?\\` prefix that the system adds is
+/// removed again, so the result compares equal to paths from dialogs and folder listings.
+pub fn canon(p: &Path) -> PathBuf {
+    let full = p.canonicalize().unwrap_or_else(|_| p.to_owned());
+    #[cfg(windows)]
+    if let Some(rest) = full.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        if rest.as_bytes().get(1) == Some(&b':') {
+            return PathBuf::from(rest);
+        }
+    }
+    full
+}
+
 pub struct Tab {
     pub scene: Scene,
     pub path: Option<PathBuf>,
@@ -327,6 +340,14 @@ impl Tab {
         self.dirty = true;
     }
 
+    /// Reverts to the last checkpoint without leaving a redo step.
+    pub fn cancel_checkpoint(&mut self) {
+        if let Some(v) = self.undo.pop() {
+            self.scene["elements"] = v;
+            self.dirty = self.scene != *self.saved;
+        }
+    }
+
     pub fn history(&mut self, redo: bool) {
         let (from, to) = if redo {
             (&mut self.redo, &mut self.undo)
@@ -356,7 +377,7 @@ impl Tab {
         self.disk = Some(data);
         self.saved = Arc::new(self.scene.clone());
         self.label = file_label(&path);
-        self.path = Some(path.canonicalize().unwrap_or(path));
+        self.path = Some(canon(&path));
         self.dirty = false;
         Ok(())
     }

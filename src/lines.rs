@@ -124,6 +124,56 @@ pub fn smooth_curve(pts: &[Pos2]) -> Vec<Pos2> {
     out
 }
 
+/// Catmull-Rom spline that passes through every control point, so a curve goes exactly where
+/// its bend handles are.
+pub fn curve_through(pts: &[Pos2]) -> Vec<Pos2> {
+    if pts.len() < 3 {
+        return pts.to_vec();
+    }
+    const STEPS: usize = 16;
+    let n = pts.len();
+    let mut out = vec![pts[0]];
+    for i in 0..n - 1 {
+        let (p1, p2) = (pts[i], pts[i + 1]);
+        let before = if i == 0 { p1 } else { pts[i - 1] };
+        let after = if i + 2 < n { pts[i + 2] } else { p2 };
+        // Tangents are limited to the segment length so uneven spacing never makes loops.
+        let len = p1.distance(p2);
+        let limit = |v: Vec2| if v.length() > len { v.normalized() * len } else { v };
+        let c1 = p1 + limit((p2 - before) * 0.5) / 3.0 * 1.2;
+        let c2 = p2 - limit((after - p1) * 0.5) / 3.0 * 1.2;
+        for s in 1..=STEPS {
+            let t = s as f32 / STEPS as f32;
+            let u = 1.0 - t;
+            out.push(
+                (p1.to_vec2() * (u * u * u)
+                    + c1.to_vec2() * (3.0 * u * u * t)
+                    + c2.to_vec2() * (3.0 * u * t * t)
+                    + p2.to_vec2() * (t * t * t))
+                    .to_pos2(),
+            );
+        }
+    }
+    out
+}
+
+/// For an arrowhead at the first (`at_start`) or last point: the point `back` units along the
+/// path, which gives the head its direction, and the total path length.
+pub fn head_base(pts: &[Pos2], at_start: bool, back: f32) -> (Pos2, f32) {
+    let total: f32 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let at = |i: usize| if at_start { pts[i] } else { pts[pts.len() - 1 - i] };
+    let mut left = back.min(total);
+    for i in 0..pts.len() - 1 {
+        let (a, b) = (at(i), at(i + 1));
+        let len = a.distance(b);
+        if len >= left && len > 1e-4 {
+            return (a.lerp(b, left / len), total);
+        }
+        left -= len;
+    }
+    (at(pts.len() - 1), total)
+}
+
 /// Smoothly fillets interior corners of an orthogonal elbow arrow polyline (Excalidraw Elbow style).
 pub fn round_orthogonal_corners(pts: &[Pos2], max_radius: f32) -> Vec<Pos2> {
     if pts.len() < 3 {
