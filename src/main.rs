@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod app_icon;
 mod bindings;
 mod connect;
 mod editor;
@@ -1328,25 +1329,6 @@ impl App {
 }
 
 fn main() -> eframe::Result {
-    let mut rgba = vec![0; 64 * 64 * 4];
-    for y in 0..64 {
-        for x in 0..64 {
-            let dx = (x as f32 - 31.5).abs();
-            let dy = (y as f32 - 31.5).abs();
-            let rounded = dx < 28.0 && dy < 28.0 && (dx - 20.0).max(0.0).hypot((dy - 20.0).max(0.0)) < 8.0;
-            let diamond = |cy: f32| (dx / 18.0 + (y as f32 - cy).abs() / 11.0 - 1.0).abs() < 0.14;
-            let mark = diamond(25.0) || (y > 32 && diamond(35.0));
-            let color = if !rounded {
-                [0, 0, 0, 0]
-            } else if mark {
-                [224, 223, 255, 255]
-            } else {
-                [35, 35, 41, 255]
-            };
-            let i = (y * 64 + x) * 4;
-            rgba[i..i + 4].copy_from_slice(&color);
-        }
-    }
     let pref = Prefs::load();
     let viewport = ViewportBuilder::default()
         // Lets Linux desktops match the window to its launcher icon (Wayland app ID / X11 class).
@@ -1355,11 +1337,7 @@ fn main() -> eframe::Result {
         .with_inner_size(pref.window_size.unwrap_or([1360.0, 860.0]))
         .with_min_inner_size([720.0, 460.0])
         .with_decorations(false)
-        .with_icon(IconData {
-            rgba,
-            width: 64,
-            height: 64,
-        });
+        .with_icon(app_icon::window_icon());
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()

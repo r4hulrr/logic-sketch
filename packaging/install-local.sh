@@ -26,6 +26,9 @@ else
     sed "s|^Exec=.*|Exec=\"$bin\" %F|" "$here/logic-sketch.desktop" > "$desktop"
 fi
 
+# Desktops notice a changed icon by the theme folder's timestamp.
+[ -d "$share/icons/hicolor" ] && touch "$share/icons/hicolor"
+
 if command -v update-mime-database >/dev/null; then
     mkdir -p "$share/mime"
     update-mime-database "$share/mime" || true
