@@ -1,7 +1,7 @@
 //! The application icon, drawn from the SVGs in `packaging/`.
 //!
 //! `logic-sketch.svg` is the full drawing (Linux launchers, large Windows sizes) and
-//! `logic-sketch-small.svg` a bolder one without hatching for the sizes a taskbar or title bar uses.
+//! `logic-sketch-small.svg` a bolder, simpler one for the sizes a taskbar or title bar uses.
 //! `logic-sketch.ico` is generated from both; after editing either one, refresh it with
 //! `cargo test write_windows_icon -- --ignored`.
 use eframe::egui::IconData;
